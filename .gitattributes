@@ -1,0 +1,7 @@
+*.tex text eol=lf
+*.md  text eol=lf
+*.pdf binary
+*.png binary
+
+# Preserve the diagram editor's CRLF exports byte for byte.
+*.svg -text whitespace=cr-at-eol

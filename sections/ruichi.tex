@@ -1,0 +1,180 @@
+% !TeX root = ../main.tex
+\section{Design 1: cNoC as an INT8 GEMV Engine}
+\label{sec:design1}
+\subsection{The cmesh Engine}
+\subsubsection{Computational Routers and Virtual Rings}
+For each decoded token, a matrix--vector multiplication (GEMV) applies many rows of weights to the same activation vector. Our computational network-on-chip (CNoC), called \emph{cmesh}, places multipliers at the routers of a mesh. Each multiplier reads activations stored locally and takes weights from passing packets. The engine computes one 32-term dot product for each 32-column segment of an output row. Its weights and activations are signed 8-bit integers (INT8).
+
+Figure~\ref{fig:mesh}(a) shows the $4\times4$ mesh. Each computational router has a crossbar that selects an input for each output port and one or more output-side multi-way functional units (MFUs) that compute on the selected data. Four ports, labeled MC0--MC3, inject weights and collect results. A \emph{virtual ring} specifies the eight router outputs that a packet visits before returning to its injection port. Each injection port serves four rings. The 16 rings share 48 directed links on a repeating four-cycle schedule, so the phase determines which input each output selects.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\linewidth]{figures/ruichi/cmesh-engine.pdf}
+\caption{cmesh engine architecture. (a) The computational mesh. (b) A dedicated MFU at R7. (c) A shared MFU at R11.}
+\label{fig:mesh}
+\end{figure*}
+
+\subsubsection{Operand Delivery and In-Network Reduction}
+Consider one segment with weights $w_0,\ldots,w_{31}$ and activations $x_0,\ldots,x_{31}$. The engine first distributes the activations. Each injection port receives the same 256-bit activation word and sends it onto its four rings over four cycles. At each hop, the router stores the lowest four bytes in local activation memory and forwards the rest. Subsequent projections can reuse these activations. Weight packets later use the same links and operand field.
+
+During a projection, the four ports inject weight segments from four different output rows that share the same activations. At hop $h$, the MFU takes four weights from the crossbar output and reads the matching activations from local memory. With $P_0=0$ and $P_h$ the incoming partial sum, this hop computes
+\begin{equation}
+ P_{h+1}=P_h+\sum_{i=0}^{3}w_{4h+i}x_{4h+i},\qquad
+ 0\le h<8.
+\end{equation}
+The MFU captures the weights in the input registers of its digital signal processing (DSP) blocks. Successive pipeline stages register four 16-bit products, two 17-bit pair sums, and one 18-bit local sum. A collection packet follows the weights four cycles later, bringing $P_h$ to the output port when the local sum is ready. The port's partial-sum logic (PSUM) adds the two and writes $P_{h+1}$ into the outgoing link register. After eight hops, $P_8$ is the dot product for the segment. The link widths in Fig.~\ref{fig:mesh}(a) give the weight capacity of each direction. The link also carries the 32-bit partial sum.
+
+\subsubsection{MFU Allocation and Output-Port Sharing}
+The ring schedule determines where a multiplier is needed. Sixteen router outputs receive four weights every cycle and each has a dedicated four-multiplier MFU. The other 32 outputs each receive four weights every other cycle. An earlier design gave each of these half-rate outputs two multipliers and used both cycles to process a group. In the final design, each router pairs two half-rate outputs with complementary phases. They take turns using one four-multiplier MFU and keep separate PSUM logic and link registers.
+
+Each corner router therefore has one MFU, each non-corner edge router has two, and each interior router has three. This gives $4(1)+8(2)+4(3)=32$ MFUs, or 128 multipliers per engine. With both weight inputs supplying data, the filled pipeline delivers four 32-term dot products per cycle.
+
+\subsection{System Integration and Scaling}
+The course design uses separate compute units for the Transformer layers and the final vocabulary classifier. Our first implementation (E1) accelerated the seven projections in each layer with one cmesh engine and kept the original classifier. The four-engine (E4) and six-engine (E6) designs share the same engines across all 12 layers and the final 32,000-row vocabulary projection.
+\subsubsection{Supplying Multiple Engines from HBM}
+A \emph{projection lane} includes one integer engine and the hardware that produces complete output rows. E1 injected weights, activations, and collection packets in successive phases for each block. In E4 and E6, activations stay on chip and weights stream through the engine. Each lane reads weights and their quantization scales from high-bandwidth memory (HBM), combines two 32-term dot products per 64-column quantization group, applies the weight and activation scales, and accumulates the groups in 32-bit floating point (FP32).
+
+Keeping one engine busy requires four 32-byte weight segments per compute cycle. Two 512-bit ports supply these segments. We partition output rows across lanes and map their weight streams to separate HBM pseudo-channels. E4 therefore has eight weight ports and E6 has twelve. At 206~MHz the twelve E6 cmesh ports have a combined peak transfer rate of 158.2~GB/s, including scale headers. Two key ports and two value ports serve the attention cache independently of the weight ports.
+
+\subsubsection{Streaming from Projection to Attention}
+In the course baseline, a layer computes the query ($Q$), key ($K$), and value ($V$) projections in sequence and stores all three 768-element vectors. It applies rotary position encoding (RoPE) to $Q$ and $K$ and writes the current key and value to the key/value (KV) cache. Only then does attention begin, although each of the 12 attention heads needs only 64 elements from each current-token vector.
+
+E4 and E6 still compute $Q$, $K$, and $V$ in sequence. The change is how attention receives them. Three first-in, first-out buffers (FIFOs) carry the results directly from the projection lanes, four FP32 elements per word. $Q$ and $K$ enter their buffers after RoPE. Attention takes the current key and value from these streams and reads earlier tokens' keys and values from the KV cache. Copies of the current key and value go to that cache for later tokens.
+
+Streaming lets the first heads compute their query--key dot products (QK) while the lanes are still projecting $K$ for later heads. For the current token, each head sends its key for writeback before starting its dot product. These two operations could run in parallel, avoiding the stall shown in Fig.~\ref{fig:profile}.
+
+Softmax converts the QK scores into attention weights, and the value-aggregation unit (AV) applies them to eight value components per cycle. The output projection ($O$) waits for the results from all heads. The three feed-forward projections ($W_1$, $W_3$, and $W_2$) follow.
+
+\subsubsection{Placement and Timing Closure}
+The U55C FPGA spans three physical regions called super logic regions (SLRs). In an early 16-engine, 8-engine and 6-engine build, routing congestion prevented implementation. For E4 and E6, we assign each projection lane to a region and pipeline the wide memory buses that cross region boundaries. E4 places one, one, and two lanes in SLR0, SLR1, and SLR2, respectively. E6 places two, one, and three. KV-cache transport is assigned to SLR0, with separate areas for QK and AV in SLR1.
+
+Global control signals can limit the clock even when arithmetic fits within its timing budget. In one implementation, a memory interface waited for a ready signal that combined responses from several distant units. We registered completion and acknowledgement signals at region boundaries, buffered memory transactions there, and placed copies of high-fanout control registers near the units they drive. This shortens the distance a control decision must travel in one cycle.
+
+\subsection{Experimental Results}
+Comparison with the course baseline shows the combined effect of the changes to the decoder. To compare integer-engine architectures under the same interface and arithmetic requirements, we also built \emph{Flat}, an engine with the same ports, precision, and 128 INT8 multipliers as cmesh. Both engines are written in SystemVerilog. The two E6 designs use the same surrounding decoder generated by high-level synthesis (HLS), HBM mapping, regional placement constraints, and hardware monitors.
+
+In Flat, one $64\times256$-bit activation memory supplies four parallel row datapaths (Fig.~\ref{fig:flat}). Each row takes a different 256-bit weight word. Eight groups of four multipliers produce eight 18-bit sums using the same arithmetic stages as a cmesh MFU. A fixed three-level adder tree combines these into a signed 21-bit result. Wiring extends the sign bit to fill the 32-bit output field. Both designs accept four 32-column row segments per active cycle.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\linewidth]{figures/ruichi/flat-engine.pdf}
+\caption{Flat engine architecture. (a) Four parallel 32-term dot products. (b) One four-product group.}
+\label{fig:flat}
+\end{figure*}
+
+\subsubsection{Measurement Conditions}
+We implemented the multi-engine designs on the Alveo U55C with Vitis and Vivado 2023.2. For both cmesh and Flat at four and six engines, we ran five independent generations of 64 tokens from the prompt \emph{Once}, with runtime profiling disabled. The host timer starts after processing the two prompt tokens. We average the elapsed times and the per-run generation rates separately. In a separate profiled run for each design, the on-board accelerator monitor (AM) counted decoder cycles across all 66 forward calls, including the two prompt tokens. Placement, resource use, and timing come from the corresponding routed designs.
+
+\subsubsection{On-Board Generation and Throughput}
+Table~\ref{tab:perf} follows the designs from the course baseline to the final implementations. The first cmesh engine reduced the time to generate 64 tokens from 35.77 to 10.30 seconds. The intermediate rows show how performance changed as we added parallel projection lanes, revised the value-aggregation pipeline, and raised the operating clock. The final cmesh designs load activations over the mesh. Figure~\ref{fig:terminal} shows one additional run of each E6 design. All 20 runs used for the final means generated the same text.
+
+\begin{table}[!t]
+\centering
+\caption{U55C generation with prompt Once and 64 output tokens}
+\label{tab:perf}
+\footnotesize
+\setlength{\tabcolsep}{2pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}
+\toprule
+Implementation & \shortstack[r]{Clock\\(MHz)} & \shortstack[r]{Host time\\(ms)}
+    & \shortstack[r]{Rate\\(tokens/s)} & \shortstack[r]{AM\\(ms/forward)}\\
+\midrule
+Course baseline & 300 & 35,766 & 1.79 & ---\\
+Single engine (E1) & 178 & 10,300 & 6.21 & ---\\
+Early E4 cmesh (AV32) & 135 & 334 & 191.62 & 3.987\\
+Early E4 cmesh (AV8) & 143 & 307 & 208.47 & 3.599\\
+Early E6 cmesh (AV8) & 135 & 270 & 237.04 & ---\\\midrule
+E4 cmesh & 219 & 220.2 & 291.53 & 2.783\\
+E4 Flat & 211 & 205.6 & 311.55 & 2.841\\
+E6 cmesh & 206 & 195.8 & 328.19 & 2.537\\
+E6 Flat & 222 & 189.8 & 339.00 & 2.447\\\bottomrule
+\end{tabular*}
+\par\smallskip\raggedright
+AV32 and AV8 denote the number of value components processed per loop iteration in attention. AV32 starts a 32-component iteration every four cycles. AV8 starts an eight-component iteration every cycle. The course baseline and E1 times are from single runs. All four designs below the rule use AV8.
+\end{table}
+
+\begin{figure}[!tb]
+\centering
+\footnotesize\textit{E6 cmesh, 206 MHz}\par
+\includegraphics[width=\linewidth]{figures/ruichi/e6-cmesh-once64.png}\par\smallskip
+\textit{E6 Flat, 222 MHz}\par
+\includegraphics[width=\linewidth]{figures/ruichi/e6-flat-once64.png}
+\caption{U55C terminal output for one 64-token run of each E6 design with the prompt \emph{Once}.}
+\label{fig:terminal}
+\end{figure}
+
+Mean host throughput rose from 291.53 tokens/s for E4 cmesh to 328.19 for E6 cmesh, a 12.6\% increase. E4 Flat averaged 311.55 tokens/s, 6.9\% above E4 cmesh. At six engines, Flat averaged 339.00 tokens/s, 3.3\% above cmesh. The five-run ranges overlapped (306.22--357.54 and 301.89--372.09 tokens/s for E6 cmesh and Flat, respectively). In the separate on-board measurement, Flat took more decoder cycles across 66 calls (35.86 million versus 34.50 million). Its higher clock, 222 versus 206~MHz, yielded a 3.55\% shorter mean device time per call. The three monitored weight interfaces and two monitored KV interfaces recorded identical byte and transaction counts on both E6 designs.
+
+\subsubsection{Single-Layer Execution Profile}\label{sec:profile}
+Figure~\ref{fig:profile} shows memory transfers and computation in the first layer at token position zero. We simulated the complete register-transfer level (RTL) implementation of the decoder from the released E6 cmesh kernel, including its floating-point units and six integer engines. The testbench supplied model weights and a fixed input vector, with one outstanding read burst per memory port. The board measurements include the physical HBM subsystem and all 12 layers. Read marks show cycles with data available on the bus. INT8 marks show registered products on one sampled lane. Each attention mark spans one head, from the first operands accepted by that stage to its result.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=\linewidth]{figures/ruichi/layer-profile.pdf}
+\caption{First-layer RTL execution timeline for E6 cmesh at token position zero.}
+\label{fig:profile}
+\end{figure*}
+
+The initial delay precedes matrix computation. The controller loads 19,200 root-mean-square normalization (RMSNorm) coefficients into an on-chip cache at one coefficient per cycle. The axis break omits cycles 320--19,359 of this one-time load. Later tokens reuse the cache. Once projection starts, $Q$, $K$, and $V$ each use 768 cycles with valid INT8 products on the sampled lane.
+
+The first two heads produce QK scores during the $K$ projection. The gap before the third score shows the effect of the writeback schedule. While the cache writer waits for the first head's value, the second head's key occupies the writeback FIFO, which holds one head. The QK unit has read the third head's query and key by cycle 24,030, but its attempt to forward the key copy stalls for 817 consecutive cycles. The dot product starts at cycle 24,951.
+
+Two later gaps have different causes. The last $V$ products are registered at cycle 25,063, but the $O$ command waits until cycle 28,333 for the attention outputs to be assembled, quantized, and packed. In the feed-forward network, $W_1$ and $W_3$ each use 2,112 cycles with valid products and write to the same result buffer. The gate computes $\mathrm{SiLU}(W_1x)\odot(W_3x)$, where SiLU is the sigmoid linear unit and $\odot$ is elementwise multiplication. To preserve the first input to the gate, the controller copies the 2,048 elements of $W_1x$ to a second buffer before $W_3$ begins. This takes one cycle per element, from cycle 33,582 through 35,629. Writing $W_1x$ directly to the gate buffer would eliminate this copy. The gated vector is then quantized and packed for $W_2$.
+
+Measured from the first $Q$ command to the next layer's $Q$ command, the four-engine replays take 27,574 cycles for cmesh and 27,295 for Flat. At six engines they take 23,368 and 23,089 cycles. All four replays produced the same 1,984 four-element projection words. Of the 279-cycle E6 difference (1.19\%), 186 cycles fall between $W_2$ and the next $Q$. The $W_2$ input needs 64 activation words. Flat can load one word per cycle, while cmesh uses four injection phases per word. Projections such as $K$ reuse activations already in the engine.
+
+\subsubsection{Resource Utilization and Physical Implementation}\label{sec:area}
+Table~\ref{tab:area} separates the resources of the complete decoder, the integer engines together, and one representative engine. Across the two E6 decoders, Flat uses 19.1\% fewer lookup tables (LUTs) and 16.6\% fewer flip-flops (FFs). Nearly all of this difference is inside the engine wrappers. The six engines account for differences of 41,840 LUTs and 51,347 FFs, compared with 41,521 LUTs and 51,320 FFs for the full decoder. Both decoders use 1,888 DSP blocks, which also implement arithmetic beyond the 768 INT8 multiplications per active cycle.
+
+\begin{table}[!t]
+\centering
+\caption{Implemented resource use by hardware boundary}
+\label{tab:area}
+\footnotesize
+\setlength{\tabcolsep}{2pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}
+\toprule
+Design and scope & LUT & FF & BRAM & URAM & DSP\\
+\midrule
+Course baseline & 40,099 & 56,169 & 83 & 0 & 151\\
+E1 & 195,081 & 198,204 & 75 & 0 & 354\\\midrule
+E4 cmesh, decoder & 173,678 & 246,821 & 345 & 2 & 1,428\\
+E4 Flat, decoder & 145,818 & 212,616 & 281 & 2 & 1,428\\
+E6 cmesh, decoder & 216,964 & 308,522 & 439 & 2 & 1,888\\
+E6 Flat, decoder & 175,443 & 257,202 & 343 & 2 & 1,888\\\midrule
+E4 cmesh, four engines & 34,049 & 39,968 & 124 & 0 & 772\\
+E4 Flat, four engines & 6,225 & 5,747 & 60 & 0 & 772\\
+E6 cmesh, six engines & 51,200 & 59,955 & 186 & 0 & 1,158\\
+E6 Flat, six engines & 9,360 & 8,608 & 90 & 0 & 1,158\\\midrule
+E6 cmesh, engine 0 & 8,484 & 9,993 & 31 & 0 & 193\\
+E6 Flat, engine 0 & 1,557 & 1,433 & 15 & 0 & 193\\\bottomrule
+\end{tabular*}
+\par\smallskip\raggedright
+Course baseline and E1 entries sum the Transformer and classifier compute units. E4 and E6 entries use routed utilization and exclude the platform shell. Block RAM (BRAM) is reported in 36-Kb equivalents. URAM denotes UltraRAM. Engine~0 is one routed instance.
+\end{table}
+
+Both engines use DSP registers for the products and pair sums. In each engine, $32\times18=576$ fabric FFs hold the final four-product sums. What differs is the circuitry around these groups. In E6 engine~0, cmesh uses 6,893 more LUTs than Flat for combinational functions. For example, at a router output, LUTs select the data to forward and help add the local sum to the packet's partial sum. LUTs used for storage account for the other 34 LUTs in the net difference. cmesh uses 256 more as shift registers and 222 fewer as distributed RAM.
+
+At each hop, the MFU consumes four of the original 32 weight bytes. The links forward 224, 192, 160, 128, 96, 64, 32, and finally zero weight bits. Thus the remaining weight payload travels a total of 896 bit-hops per 32-column segment. A physical link must accommodate the widest packet scheduled on it. Its registers consume FFs, and its crossbar and shared-MFU input selectors consume LUTs. Distributing activation storage also costs block RAM. E6 cmesh engine~0 uses 32 more 18-Kb blocks than Flat engine~0.
+
+Some registers serve both computation and communication. Each of the 48 cmesh output ports holds a 32-bit partial sum, for $48\times32=1{,}536$ bits. The register that captures the adder result also launches it onto the link. Flat uses four fixed trees after its four-product groups. Each tree stores four 19-bit sums, two 20-bit sums, and one 21-bit sum, or $4(4\times19+2\times20+21)=548$ bits for all four rows. cmesh also uses LUTs and carry logic to add and select the partial sum at each port.
+
+In both E6 designs, the worst reported setup path in the decoder clock domain runs from the attention position register to the write-queue enable for the value cache. Routing accounts for 89.93\% of the 4.438~ns data delay in cmesh and 86.20\% of the 3.999~ns delay in Flat. The operating-clock comparison therefore reflects placement and routing outside the integer engines as well. In an earlier E4 Flat experiment, localizing control left the median decoder time nearly unchanged at a common 160~MHz (3.3392 and 3.3382~ms per call), but the revised implementation reached 211~MHz and 2.8551~ms per call.
+
+\begin{figure}[!tb]
+\centering
+\includegraphics[width=\linewidth]{figures/ruichi/placement.pdf}
+\caption{Routed U55C placement of the four implementations. Each row shows the full design (left) and the integer engines (right) at the same scale.}
+\label{fig:place}
+\end{figure}
+
+In Fig.~\ref{fig:place}, red marks the integer engines and blue the surrounding projection logic that supplies operands and produces output rows. The four cmesh engines occupy 10,808 distinct slice sites (locations for programmable logic), compared with 1,240 for four Flat engines. At six engines the counts are 17,443 and 1,800.
+
+In the full-design maps, shared sites are split by function. Triangles mark fixed HBM interfaces and dashed lines mark SLR boundaries. Dense patches indicate occupied sites. Vivado reports the same worst global congestion level of six during placement for both E6 designs. Across the SLR0/1 and SLR1/2 boundaries, Flat used 15,288 and 9,673 routed connections, compared with 16,359 and 11,338 for cmesh. Both routed designs passed setup, hold, pulse-width, and applicable bus-skew checks at their operating clocks.
+
+\subsubsection{Discussion}
+Dense GEMV makes little use of routing flexibility because each weight has a fixed destination. In every 32-column segment, the column index determines which multiplier receives each weight, and all 32 products contribute to one output row. The next segment changes the values but repeats the connections. Flat implements this mapping with fixed wires (Fig.~\ref{fig:flat}).
+
+Hop-by-hop forwarding adds pipeline stages to the weight inputs in cmesh. When the first router's crossbar selects a 32-byte segment, its MFU consumes four bytes and its output link register holds the remaining 28 bytes for the next hop (Fig.~\ref{fig:mesh}). The last four bytes cross seven registered links before reaching their multipliers. The first result reaches the output buffer after twelve cycles in cmesh and seven in Flat. Once filled, both pipelines produce four 32-term dot products per cycle.
+
+Distributed computation costs more hardware than a centralized datapath for this workload. cmesh divides its 128 multipliers among 16 tiles, each with local activation storage and network ports. Connecting those tiles requires crossbars and link registers. Flat groups the same 128 multipliers and four row adder trees in one engine-wide datapath, supplied by a single activation memory. Both designs sustain the same peak arithmetic rate, yet the six cmesh engines use $5.47\times$ as many LUTs and $6.97\times$ as many FFs as six Flat engines. Both use 1,158 DSPs (Table~\ref{tab:area}).

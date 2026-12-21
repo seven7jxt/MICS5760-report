@@ -1,0 +1,49 @@
+\documentclass[conference]{IEEEtran}
+
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs,tabularx}
+\usepackage{microtype}
+\usepackage{placeins}
+\usepackage[nocheckfootnote,nospread]{flushend}
+\usepackage[hidelinks]{hyperref}
+
+\newcommand{\papertitle}{Computational NoC for LLM Inference on FPGA}
+\newcommand{\paperauthors}{Ruichi Han and Xiaotian Jiang}
+\hypersetup{
+    pdftitle={\papertitle},
+    pdfauthor={\paperauthors},
+    pdfsubject={MICS 5760 course project}
+}
+
+\title{\papertitle}
+\author{
+    \IEEEauthorblockN{\paperauthors}
+    \IEEEauthorblockA{AIR Lab, The Hong Kong University of Science and Technology (Guangzhou)}
+}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\input{sections/abstract}
+\end{abstract}
+
+\begin{IEEEkeywords}
+FPGA, computational network-on-chip, Transformer decoding, matrix--vector multiplication, online softmax
+\end{IEEEkeywords}
+
+\input{sections/introduction}
+
+\input{sections/ruichi}
+\FloatBarrier
+\input{sections/xiaotian}
+\FloatBarrier
+
+\input{sections/conclusion}
+
+% Enable these lines when adding the first \cite{...} and references.bib.
+% \bibliographystyle{IEEEtran}
+% \bibliography{references}
+\end{document}

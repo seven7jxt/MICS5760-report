@@ -1,0 +1,16 @@
+\section{Conclusion}
+
+The two implementations expose different costs of placing computation
+in the network. For dense GEMV, the six-engine cmesh and Flat designs
+both produce four 32-term dot products per engine per active cycle.
+The fixed operand mapping lets Flat deliver this rate with fewer
+crossbars, link registers, and activation memories. The shared mesh
+uses its routing fabric for a second task, combining partial attention
+results and normalizing once at the terminal worker. It accelerates
+the baseline decoder, although data delivery and scheduling still
+limit the use of its 448 MAC lanes.
+
+The multi-engine study reports means for 64-token runs and measures
+resources within the decoder. The shared-mesh study reports medians
+for 32-token runs and includes the platform shell in resource totals.
+These differences limit direct comparisons between the two designs.
