@@ -1,16 +1,32 @@
-\section{Conclusion}
+\section{Discussion and Conclusion}
+\label{sec:conclusion}
 
-The two implementations expose different costs of placing computation
-in the network. For dense GEMV, the six-engine cmesh and Flat designs
-both produce four 32-term dot products per engine per active cycle.
-The fixed operand mapping lets Flat deliver this rate with fewer
-crossbars, link registers, and activation memories. The shared mesh
-uses its routing fabric for a second task, combining partial attention
-results and normalizing once at the terminal worker. It accelerates
-the baseline decoder, although data delivery and scheduling still
-limit the use of its 448 MAC lanes.
+For dense GEMV, both engines in Design~1 sustain four 32-term
+dot products per active cycle once their pipelines fill. The
+difference lies in how they deliver the operands and combine the
+products. Across 66 profiled forward calls, the six-engine mesh
+uses 34.50 million cycles at 206~MHz. Flat uses 35.86 million cycles
+at 222~MHz and finishes each call 3.55\% sooner on average. The
+worst timing path in both decoders lies in attention cache control,
+so the achieved clock reflects placement of the surrounding decoder
+as well as the engine. The clearest cost of the mesh appears in
+the engine logic, where the crossbars and link registers account for
+much of the additional area.
 
-The multi-engine study reports means for 64-token runs and measures
-resources within the decoder. The shared-mesh study reports medians
-for 32-token runs and includes the platform shell in resource totals.
-These differences limit direct comparisons between the two designs.
+Design~2 shows how the role of a router can change within a layer.
+The scratchpad that held weight rows now holds a slice of the
+attention history. The multipliers that formed dot products also
+rescale partial attention states. Keeping these operations on one
+mesh leaves the HLS clients responsible for the original layer
+sequence and memory access. The controller still has to load each
+weight tile and replay its activations, as the classifier example
+in Section~\ref{sec:motivation} illustrates.
+
+The comparisons have different scopes. Design~1 reports mean
+throughput over 64-token runs and decoder resources excluding the
+platform shell. Design~2 reports median throughput over 32-token
+runs and whole-board resources. Its $8.18\times$ speedup over the
+course baseline includes changes to projections, attention, and
+data delivery. A comparison with an otherwise identical decoder
+using a separate attention unit would isolate the performance and
+area effects of sharing the mesh.

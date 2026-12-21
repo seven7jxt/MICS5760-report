@@ -4,12 +4,13 @@
 \usepackage{amsmath,amsfonts}
 \usepackage{graphicx}
 \usepackage{booktabs,tabularx}
+\usepackage{cite}
 \usepackage{microtype}
 \usepackage{placeins}
 \usepackage[nocheckfootnote,nospread]{flushend}
 \usepackage[hidelinks]{hyperref}
 
-\newcommand{\papertitle}{Computational NoC for LLM Inference on FPGA}
+\newcommand{\papertitle}{Exploring Computational Networks-on-Chip for~LLM Inference on FPGAs}
 \newcommand{\paperauthors}{Ruichi Han and Xiaotian Jiang}
 \hypersetup{
     pdftitle={\papertitle},
@@ -35,6 +36,8 @@ FPGA, computational network-on-chip, Transformer decoding, matrix--vector multip
 \end{IEEEkeywords}
 
 \input{sections/introduction}
+\input{sections/motivation}
+\FloatBarrier
 
 \input{sections/ruichi}
 \FloatBarrier
@@ -43,7 +46,6 @@ FPGA, computational network-on-chip, Transformer decoding, matrix--vector multip
 
 \input{sections/conclusion}
 
-% Enable these lines when adding the first \cite{...} and references.bib.
-% \bibliographystyle{IEEEtran}
-% \bibliography{references}
+\bibliographystyle{IEEEtran}
+\bibliography{references}
 \end{document}
