@@ -1,13 +1,58 @@
+% !TeX root = ../main.tex
 \section{Introduction}
+\label{sec:introduction}
 
-Autoregressive decoding in Transformer-based large language models (LLMs) is heavily constrained by low arithmetic intensity and memory bandwidth. For the 12-layer TinyLlama model targeted in this course project ($d = 768$, feed-forward network (FFN) hidden dimension $d_{\text{ff}} = 2048$, 12 attention heads, vocabulary size $V = 32000$), generating a single token requires 85 matrix--vector multiplications (GEMVs). These total $1.095 \times 10^8$ INT8 multiply--accumulate (MAC) operations across Q/K/V/O projections, FFN layers, and the final classifier. Each token also requires attention over 144 heads across the 12 layers.
+During single-request decoding, a large language model (LLM)
+accesses its weights and a growing history of attention keys and
+values for each new token~\cite{zhang2024llmcompass,shazeer2019fast}.
+Limited on-chip storage forces large weight matrices to be processed
+in tiles. In our shared-mesh FPGA decoder, the vocabulary classifier
+applies 24.6~MB of INT8 weights to a 768-byte activation vector to
+produce 32,000 scores. The workers have 448~KiB of aggregate local
+storage. The controller therefore buffers the activation vector
+once and injects it into the mesh for each of the 55 weight tiles
+(Section~\ref{sec:motivation}).
 
-In the provided High-Level Synthesis (HLS) baseline on an AMD Alveo U55C FPGA, the dataflow pipeline runs at 300~MHz, yet single-request greedy decoding achieves only 1.813~tokens/s (551.56~ms/token), corresponding to an effective GEMV throughput of 0.199~GMAC/s (0.662~MAC/cycle). This low utilization stems from sequential memory access and compute scheduling, as well as the difficulty of scaling wide monolithic HLS compute blocks without incurring severe routing congestion across multiple Super Logic Regions (SLRs).
+The partitioning of each tile determines the communication required
+to form an output. Assigning complete rows to workers, as in the
+classifier above, avoids inter-worker reductions. Partitioning a row
+across processing elements (PEs) enables parallel execution of a
+single dot product but requires a reduction of the partial sums.
+The placement of the reduction logic determines the path and volume
+of this intermediate traffic.
 
-A computational network-on-chip (cNoC) distributes parallel MAC lanes and local on-chip memories across a regular grid of router nodes. Weights, activations, and attention operands travel as packets, allowing data movement and computation to overlap along neighbor-to-neighbor links.
+In a conventional \emph{compute-at-PE} mapping, a network-on-chip
+(NoC) router delivers operands to a PE through a local interface.
+The PE returns its partial sum through the same interface for
+delivery to a remote collector.
+Processing in the network-on-chip (PiN)~\cite{lu2023pin} moves
+arithmetic onto the communication path. Lu and Liu applied this idea
+to convolution in a computational NoC (cNoC)~\cite{lu2024cnoc}.
+A computational router performs \emph{in-transit computation} by
+combining a local contribution with the partial result in a passing
+packet and forwarding the updated packet.
 
-We explore two cNoC designs on the Alveo U55C platform.
+For dense projections, the assignment of products to output rows
+is fixed at synthesis time. An FPGA can implement this reduction
+with fixed wiring and pipelined adder trees. A mesh incurs additional
+logic and register costs for routing at each hop. The same routers
+can also support attention by merging partial weighted sums and
+normalization factors across token positions. This mapping permits
+the two operators to share multipliers and local storage.
+
+We evaluate the cost of in-transit reduction and the reuse of
+router resources across operators in two implementations of the
+same 12-layer decoder on an AMD Alveo U55C.
 \begin{itemize}
-    \item \textbf{Design 1} (Section~\ref{sec:design1}). Ruichi Han scales a mesh-based INT8 GEMV engine across multiple projection lanes and evaluates it against a centralized datapath with the same arithmetic capacity.
-    \item \textbf{Design 2} (Section~\ref{sec:design2}). Xiaotian Jiang uses a single shared $4\times 4$ mesh for all linear layers and integrates fixed-point \emph{in-transit online softmax} directly into the network reduction path.
+    \item \emph{Cost of distributed projection.} Ruichi Han
+    (Section~\ref{sec:design1}) compares mesh and centralized engines
+    with matched multiplier counts and interfaces. The six-engine
+    mesh uses fewer cycles in a profiled run, yet the centralized
+    decoder finishes sooner at its higher clock frequency.
+    \item \emph{Reuse across operators.} Xiaotian Jiang
+    (Section~\ref{sec:design2}) maps projections and online attention
+    to a single $4\times4$ mesh. We characterize arithmetic and
+    storage reuse, measure end-to-end throughput against the
+    course baseline, and isolate the numerical error of fixed-point
+    softmax.
 \end{itemize}

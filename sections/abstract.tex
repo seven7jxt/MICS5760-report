@@ -1,12 +1,14 @@
-We study two ways to use a computational network-on-chip (cNoC) for
-autoregressive decoding on an AMD Alveo U55C FPGA. The first design
-streams weights through multiple mesh engines and retains activations
-at the routers. In five 64-token runs, six mesh engines averaged
-328.19 tokens/s. A centralized implementation with the same multiplier
-count and interfaces averaged 339.00 tokens/s and used fewer logic
-resources. The second design shares one mesh between linear projections
-and attention. It merges partial softmax states as packets traverse the
-mesh. In a separate 32-token experiment, its median throughput reached
-14.83 tokens/s, an 8.18-fold speedup over the course baseline. With
-identical input scores, the largest observed absolute error in a softmax
-probability was 0.249 percentage points.
+A Transformer decoder can sum products in a fixed adder tree or
+accumulate them as packets traverse a computational network-on-chip
+(cNoC). We study the cost of routing a dot product through a mesh
+and the opportunity to reuse its routers for attention. On an AMD
+Alveo U55C, a decoder with six mesh engines averages 328.19 tokens/s
+over five 64-token runs. With the same interfaces and multiplier
+count, the decoder with fixed trees averages 339.00 tokens/s and uses
+19.1\% fewer lookup tables. Our second implementation
+shares a single mesh between projections and attention. Routers reuse
+their multipliers and scratchpads to merge partial softmax states.
+In a separate 32-token test, this design reaches a median of
+14.83 tokens/s, $8.18\times$ the throughput of the course baseline.
+With identical input scores, the largest observed absolute error in
+a softmax probability is 0.249 percentage points.

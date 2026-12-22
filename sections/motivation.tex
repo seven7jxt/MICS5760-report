@@ -1,0 +1,103 @@
+% !TeX root = ../main.tex
+\section{Background and Motivation}
+\label{sec:motivation}
+
+\subsection{On-Chip Storage and Operand Reuse During Decoding}
+
+During prefill, a weight tile can serve several input tokens before
+eviction. During single-request decoding, the next input depends on
+the token selected at the end of the current step. To reuse the same
+weights across steps, the device would have to retain them while it
+processes the intervening layers~\cite{zhang2024llmcompass}.
+
+Our model has 12 layers of width 768 and a feed-forward width of
+2,048. Each layer applies four attention projections and three
+feed-forward projections. Together with the classifier, these give
+85 matrix--vector multiplications (GEMVs) per token. They account
+for 109.5 million INT8 multiply--accumulates (MACs), in addition
+to the work of 144 attention heads across the layers. The course
+high-level synthesis (HLS) decoder runs at 300~MHz and delivers
+1.813 tokens/s in the 32-token test (Table~\ref{tab:throughput}).
+That rate averages 0.662 useful GEMV MACs per clock over the
+entire decode interval, including attention and host time.
+
+The classifier illustrates the effect of local capacity. In Design~2,
+a worker holds complete weight rows. Its 32~KiB scratchpad fits
+$\lfloor 32{,}768/768\rfloor=42$ rows. Fourteen workers therefore
+hold 588 rows per full tile. The controller processes 54 full tiles
+and a final 248 rows. The 55 passes account for 42,240 bytes of
+activation payload at the mesh input. The controller serves every
+pass from its local copy of the 768 bytes supplied by HLS.
+Design~1 keeps activations at the routers and streams successive
+weight segments from high-bandwidth memory (HBM).
+
+\subsection{Reduction Architectures for Dot Products}
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/shared/reduction-mappings.pdf}
+    \caption{Three ways to sum eight groups of four products. Panel (a)
+    shows a conceptual PE mapping. Panels (b) and (c) show the reduction
+    paths implemented in Design~1. Each circle in (c) marks one router hop.}
+    \label{fig:reduction-mappings}
+\end{figure}
+
+Design~1 partitions a 32-term dot product into eight groups of
+four products. With $g_i$ denoting the sum of group $i$, the
+output is $y=\sum_{i=0}^{7}g_i$. In the endpoint-based mapping
+in Fig.~\ref{fig:reduction-mappings}a, each PE injects its own
+$g_i$ into the network. The collector receives eight partial sums
+per output.
+
+A reduction network can combine contributions earlier in the
+datapath~\cite{munoz2023stift}. The \emph{Flat} engine in
+Fig.~\ref{fig:reduction-mappings}b connects pairs of groups to
+adders in a fixed three-level tree. In \emph{cmesh}
+(Fig.~\ref{fig:reduction-mappings}c), a weight packet visits eight
+router outputs. Each consumes four weights and reads four local
+activations. A collection packet follows the weights, picking up
+each group sum as it becomes available. The link leaving hop $i$
+carries the updated sum $P_{i+1}=P_i+g_i$, starting from $P_0=0$.
+The packet route thus defines the reduction order.
+
+\subsection{Distributed Reduction for Online Attention}
+
+Design~2 distributes token positions across workers. Independent
+softmax normalization at each worker discards the relative weights
+of the partitions. For example, two workers holding one token each
+with scores $0$ and $\ln 3$ both assign unit probability to their
+local token. Averaging the two outputs gives equal weights, whereas
+global normalization gives weights of $1/4$ and $3/4$.
+
+\begin{figure}[!t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/shared/reduction-state.pdf}
+    \caption{State at one hop. Design~1 adds a local dot product to a
+    partial sum. Design~2 merges a local attention state with the state
+    arriving from the preceding worker.}
+    \label{fig:reduction-state}
+\end{figure}
+
+Following online normalization~\cite{milakov2018online} and blockwise
+attention~\cite{dao2022flashattention}, each worker retains the
+maximum score $m$, the sum of
+exponentials $l$ relative to $m$, and the corresponding weighted
+value sum $u$. At each hop, the router rescales the two contributions
+to a common maximum before adding them (Fig.~\ref{fig:reduction-state}).
+In the example, rescaling to the global maximum $\ln 3$ yields
+weights of $1/3$ and $1$ and a denominator of $4/3$. Only the
+terminal worker computes $u/l$. For a fixed head width, the
+reduction state has constant size per hop, while the key and value
+history in HBM grows with the context length.
+
+\subsection{Bandwidth and Timing Constraints on FPGA Throughput}
+
+A pipelined chain and an adder tree can sustain the same initiation
+interval despite different pipeline latencies. Their throughput
+depends on operand bandwidth and the clock frequency achieved after
+routing. At full utilization, each Design~1 engine consumes four
+32-byte weight segments per cycle. Six engines require 768 bytes
+per active cycle. We therefore report cycle counts, post-route
+clock frequency, resource utilization, and end-to-end throughput.
+For Design~2, we also characterize hardware reuse across operators
+and quantify the numerical error of fixed-point attention.
