@@ -2,45 +2,47 @@
 \section{Introduction}
 \label{sec:introduction}
 
-At each decoding step, our FPGA classifier scores 32,000 possible
-next tokens using a single 768-byte activation vector. In our
-shared-mesh design, this vector enters the compute controller
-once. It enters the mesh 55 times. The classifier has 24.6~MB of
-INT8 weights, while the workers together have 448~KiB of local
-memory. The controller keeps the vector on chip and replays it
-as the workers load successive groups of weight rows.
+During single-request decoding, a large language model (LLM)
+accesses its weights and a growing history of attention keys and
+values for each new token~\cite{zhang2024llmcompass,shazeer2019fast}.
+Limited on-chip storage forces large weight matrices to be processed
+in tiles. In our shared-mesh FPGA decoder, the vocabulary classifier
+applies 24.6~MB of INT8 weights to a 768-byte activation vector to
+produce 32,000 scores. The workers have 448~KiB of aggregate local
+storage. The controller therefore buffers the activation vector
+once and injects it into the mesh for each of the 55 weight tiles
+(Section~\ref{sec:motivation}).
 
-In single-request decoding with a large language model (LLM),
-each new token requires another pass over the weights and a growing
-history of attention keys and values~\cite{zhang2024llmcompass,shazeer2019fast}.
-How we partition this work determines what else must move. The
-classifier above assigns whole rows to workers. Splitting a row
-across processing elements (PEs) exposes parallelism within a dot
-product, but leaves each PE with a partial sum. Where should these
-sums meet?
+The partitioning of each tile determines the communication required
+to form an output. Assigning complete rows to workers, as in the
+classifier above, avoids inter-worker reductions. Partitioning a row
+across processing elements (PEs) enables parallel execution of a
+single dot product but requires a reduction of the partial sums.
+The placement of the reduction logic determines the path and volume
+of this intermediate traffic.
 
 In a conventional \emph{compute-at-PE} mapping, a network-on-chip
 (NoC) router delivers operands to a PE through a local interface.
-When a remote collector needs the partial result, the PE sends it
-back through that interface.
+The PE returns its partial sum through the same interface for
+delivery to a remote collector.
 Processing in the network-on-chip (PiN)~\cite{lu2023pin} moves
 arithmetic onto the communication path. Lu and Liu applied this idea
 to convolution in a computational NoC (cNoC)~\cite{lu2024cnoc}.
-A computational router reads a local operand, combines its
-contribution with the result in a passing packet, and forwards
-the updated packet. This is \emph{in-transit computation}.
+A computational router performs \emph{in-transit computation} by
+combining a local contribution with the partial result in a passing
+packet and forwarding the updated packet.
 
-Dense projections pose a challenge for this idea on an FPGA.
-The destination of every product is known at synthesis time, so
-fixed wiring and a pipelined adder tree suffice. A mesh spends
-logic and registers on routing each hop. Attention gives the mesh
-a second use. It combines weighted vectors whose normalization
-depends on scores spread across the context. What does routing
-cost for a fixed dot product, and how much of that hardware can
-also compute attention?
+For dense projections, the assignment of products to output rows
+is fixed at synthesis time. An FPGA can implement this reduction
+with fixed wiring and pipelined adder trees. A mesh incurs additional
+logic and register costs for routing at each hop. The same routers
+can also support attention by merging partial weighted sums and
+normalization factors across token positions. This mapping permits
+the two operators to share multipliers and local storage.
 
-We investigate both questions on an AMD Alveo U55C with two
-implementations of the same 12-layer decoder.
+We evaluate the cost of in-transit reduction and the reuse of
+router resources across operators in two implementations of the
+same 12-layer decoder on an AMD Alveo U55C.
 \begin{itemize}
     \item \emph{Cost of distributed projection.} Ruichi Han
     (Section~\ref{sec:design1}) compares mesh and centralized engines
@@ -49,8 +51,8 @@ implementations of the same 12-layer decoder.
     decoder finishes sooner at its higher clock frequency.
     \item \emph{Reuse across operators.} Xiaotian Jiang
     (Section~\ref{sec:design2}) maps projections and online attention
-    to a single $4\times4$ mesh. We trace how the two operations
-    share arithmetic and storage, measure end-to-end throughput
-    against the course baseline, and isolate the numerical error
-    of fixed-point softmax.
+    to a single $4\times4$ mesh. We characterize arithmetic and
+    storage reuse, measure end-to-end throughput against the
+    course baseline, and isolate the numerical error of fixed-point
+    softmax.
 \end{itemize}

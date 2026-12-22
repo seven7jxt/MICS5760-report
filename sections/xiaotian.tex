@@ -43,14 +43,14 @@ The synthesized and routed netlist contains a single unified compute controller 
 \begin{figure}[!tb]
     \centering
     \includegraphics[width=\linewidth]{figures/xiaotian/mesh_routes.png}
-    \caption{The $4\times 4$ cNoC topology with MC9/MC10, 14 compute workers, and the snake reduction route terminating at W11.}
+    \caption{The $4\times 4$ cNoC topology with MC9/MC10, 14 compute workers, and the serpentine reduction route terminating at W11.}
     \label{fig:mesh_routes}
 \end{figure}
 
 \begin{itemize}
     \item \textbf{Node Roles:} Nodes MC9 and MC10 connect to the single NI for packet injection and result collection, respectively. The remaining 14 nodes are homogeneous compute workers, with W11 acting as the terminal reduction node.
     \item \textbf{Per-Worker Shared Resources:} Each worker includes one 32-lane pipelined INT8 MAC (\texttt{mfu\_mac}) and one 32~KiB synchronous scratchpad SRAM (256-bit wide, 1024 words), giving 448 INT8 MAC lanes and 448~KiB of on-chip SRAM across the mesh.
-    \item \textbf{Two Routing Modes:} Weight tiles and KV slices use X-first XY shortest-path routing from MC9 to the target worker, writing 32~bytes/cycle ($\text{II}=1$) into local SRAM; upon completion, the owner injects a 2-flit XY ACK back to MC10 via local loopback, while the NI maintains a 16-entry in-flight window. GEMV activations and attention \texttt{QUERY}/\texttt{REDUCE} packets follow a fixed snake source route traversing all 14 workers ($5 \to 6 \to 7 \to 3 \to 2 \to 1 \to 0 \to 4 \to 8 \to 12 \to 13 \to 14 \to 15 \to 11$) before exiting at MC10.
+    \item \textbf{Two Routing Modes:} Weight tiles and KV slices use X-first XY shortest-path routing from MC9 to the target worker, writing 32~bytes/cycle ($\text{II}=1$) into local SRAM; upon completion, the owner injects a 2-flit XY ACK back to MC10 via local loopback, while the NI maintains a 16-entry in-flight window. GEMV activations and attention \texttt{QUERY}/\texttt{REDUCE} packets follow a fixed serpentine source route traversing all 14 workers ($5 \to 6 \to 7 \to 3 \to 2 \to 1 \to 0 \to 4 \to 8 \to 12 \to 13 \to 14 \to 15 \to 11$) before exiting at MC10.
 \end{itemize}
 
 \subsubsection{Shared Scratchpad Layout and KV Lifecycle}
@@ -65,20 +65,20 @@ Each attention job processes one 64-dimensional head with context length $T \in 
 \begin{figure}[!tb]
     \centering
     \includegraphics[width=\linewidth]{figures/xiaotian/online_attention.png}
-    \caption{In-transit online attention workflow from KV loading and local state accumulation to snake merge and terminal normalization.}
+    \caption{In-transit online attention workflow from KV loading and local state accumulation to state merging along the serpentine route and terminal normalization.}
     \label{fig:online_attention}
 \end{figure}
 
 \begin{enumerate}
     \item \textbf{KV Load:} Quantized $K_t$, $V_t$, and scaling gains are loaded via XY routing; all ACKs retire before the next stage.
-    \item \textbf{Query Broadcast and Local Accumulation:} After forwarding the query flits along the snake route, each worker computes $\text{dot}_t = q \cdot k_t^\top$ in two passes using its 32-lane MAC, scales it to a fixed-point score $s_t \approx q k_t^\top / 8$, and updates its local state $S = (\text{present}, m, l, u)$ in token order:
+    \item \textbf{Query Broadcast and Local Accumulation:} After forwarding the query flits along the serpentine route, each worker computes $\text{dot}_t = q \cdot k_t^\top$ in two passes using its 32-lane MAC, scales it to a fixed-point score $s_t \approx q k_t^\top / 8$, and updates its local state $S = (\text{present}, m, l, u)$ in token order:
     \begin{equation}
         \begin{aligned}
             m &= \max_t s_t, \qquad l = \sum_t e^{s_t - m}, \\
             u &= \sum_t e^{s_t - m} v_t \in \mathbb{R}^{64}.
         \end{aligned}
     \end{equation}
-    \item \textbf{Snake Reduction and Terminal Normalization:} The \texttt{REDUCE} packet traverses the snake route, merging upstream state $A=(m_A, l_A, u_A)$ with local state $B=(m_B, l_B, u_B)$:
+    \item \textbf{Serpentine Reduction and Terminal Normalization:} The \texttt{REDUCE} packet traverses the serpentine route, merging upstream state $A=(m_A, l_A, u_A)$ with local state $B=(m_B, l_B, u_B)$:
     \begin{equation}
         \begin{aligned}
             m &= \max(m_A, m_B), & \Delta &= |m_A - m_B|, \\
@@ -131,8 +131,8 @@ Initial full-platform builds on the Alveo U55C failed during Vivado routing with
 
 \begin{enumerate}
     \item \textbf{HLS quantization pragmas.} The outer loop in the original \texttt{quantize} template used \texttt{UNROLL factor=4} and \texttt{PIPELINE}. Vitis HLS fully unrolled the 64-iteration inner loops four times, creating a major local routing hotspot. Removing the outer unroll/pipeline while keeping inner \texttt{PIPELINE II=1} preserved bit-exact behavior, reduced \texttt{quantize\_768}/\texttt{2048} to 1,817/1,749 LUTs, and cut full-chip LUT usage by roughly 135k.
-    \item \textbf{Attention Endpoint Port Specialization:} In the production $4\times 4$ topology, each worker's attention datapath only uses two ports (LOCAL and its single snake downstream direction) rather than all five router ports, allowing redundant ingress classification logic to be pruned.
-    \item \textbf{Production Sparse Router Turn Masks:} Because legal production traffic only follows XY LOAD, XY LOCAL ACK, and the fixed snake route, we applied a constant 25-bit turn mask per router inside \texttt{cnoc\_compute\_subsystem} (illegal turns still trigger the sticky protocol fault). Across the 70 outputs of the 14 workers, 27 outputs have no legal production turn. Synthesis pruned all 27 unused header decoders and redundant crossbar paths, reducing the shared RTL service by \textbf{48,393 LUTs (-15.46\%)} (312,980 to 264,587), \textbf{23,737 FFs (-10.24\%)}, and \textbf{54 DSPs (-27.98\%)}.
+    \item \textbf{Attention Endpoint Port Specialization:} In the production $4\times 4$ topology, each worker's attention datapath only uses two ports (LOCAL and the downstream port on the serpentine route) rather than all five router ports, allowing redundant ingress classification logic to be pruned.
+    \item \textbf{Production Sparse Router Turn Masks:} Because legal production traffic only follows XY LOAD, XY LOCAL ACK, and the fixed serpentine route, we applied a constant 25-bit turn mask per router inside \texttt{cnoc\_compute\_subsystem} (illegal turns still trigger the sticky protocol fault). Across the 70 outputs of the 14 workers, 27 outputs have no legal production turn. Synthesis pruned all 27 unused header decoders and redundant crossbar paths, reducing the shared RTL service by \textbf{48,393 LUTs (-15.46\%)} (312,980 to 264,587), \textbf{23,737 FFs (-10.24\%)}, and \textbf{54 DSPs (-27.98\%)}.
 \end{enumerate}
 
 With sparse turn masks enabled, post-placement congestion dropped from 12 Level~7 window entries to zero Level~7 entries (maximum Level~6), with SLR0/1/2 CLB occupancies of 75.27\%, 53.56\%, and 14.23\%, and SLL utilizations of 30.39\% (SLR0--1) and 22.60\% (SLR1--2). Vivado 2023.2 routed all \textbf{739,506 routable nets} with zero write-bitstream DRC errors. Vitis automatic clock scaling selected \textbf{168~MHz} for the DATA clock (450~MHz HBM); static timing analysis at 168~MHz verified \textbf{WNS = +0.003~ns} and \textbf{WHS = +0.005~ns} with zero setup, hold, or pulse-width violations, and all 157 numeric bus-skew constraints passed (minimum slack +1.701~ns).

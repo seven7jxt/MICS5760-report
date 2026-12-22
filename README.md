@@ -1,4 +1,4 @@
-# Computational NoC for LLM Inference on FPGA
+# Exploring Computational Networks-on-Chip for LLM Inference on FPGAs
 
 MICS 5760 project report by Ruichi Han and Xiaotian Jiang. Compile
 [`main.tex`](main.tex) with **pdfLaTeX** using the two-column IEEEtran conference class.
@@ -9,15 +9,16 @@ MICS 5760 project report by Ruichi Han and Xiaotian Jiang. Compile
 | --- | --- | --- |
 | Design 1 · Ruichi Han | [sections/ruichi.tex](sections/ruichi.tex) | [figures/ruichi/](figures/ruichi/) |
 | Design 2 · Xiaotian Jiang | [sections/xiaotian.tex](sections/xiaotian.tex) | [figures/xiaotian/](figures/xiaotian/) |
-| Shared text | [Abstract](sections/abstract.tex), [introduction](sections/introduction.tex), [conclusion](sections/conclusion.tex) | |
+| Shared text | [Abstract](sections/abstract.tex), [introduction](sections/introduction.tex), [motivation](sections/motivation.tex), [discussion and conclusion](sections/conclusion.tex) | [figures/shared/](figures/shared/) |
 
 Use figure paths relative to the repository root. The two engine diagrams
 have editable SVG sources alongside the PDFs used by LaTeX. Update both
 files when changing either diagram. Use `\linewidth` inside a `figure` or
 `figure*` to fit one or both columns.
 
-For the first citation, add `references.bib` at the root, use `\cite{key}`
-in the text, and enable the two bibliography lines in `main.tex`.
+Add sources to [references.bib](references.bib) and cite them with
+`\cite{key}`. The shared diagrams have editable draw.io files alongside
+their cropped PDF exports.
 
 ## Local build
 

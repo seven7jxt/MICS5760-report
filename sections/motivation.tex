@@ -2,7 +2,7 @@
 \section{Background and Motivation}
 \label{sec:motivation}
 
-\subsection{What Fits Between Two Decoding Steps?}
+\subsection{On-Chip Storage and Operand Reuse During Decoding}
 
 During prefill, a weight tile can serve several input tokens before
 eviction. During single-request decoding, the next input depends on
@@ -31,7 +31,7 @@ pass from its local copy of the 768 bytes supplied by HLS.
 Design~1 keeps activations at the routers and streams successive
 weight segments from high-bandwidth memory (HBM).
 
-\subsection{Where Partial Results Meet}
+\subsection{Reduction Architectures for Dot Products}
 
 \begin{figure}[!t]
     \centering
@@ -42,12 +42,12 @@ weight segments from high-bandwidth memory (HBM).
     \label{fig:reduction-mappings}
 \end{figure}
 
-Consider one 32-term dot product. Divide the products into eight
-groups of four and call the sum in group $i$ \(g_i\). The output
-is $y=\sum_{i=0}^{7}g_i$. With a separate collection endpoint
-(Fig.~\ref{fig:reduction-mappings}a), each PE injects its own $g_i$
-into the network. The collector must receive all eight contributions
-to finish one result.
+Design~1 partitions a 32-term dot product into eight groups of
+four products. With $g_i$ denoting the sum of group $i$, the
+output is $y=\sum_{i=0}^{7}g_i$. In the endpoint-based mapping
+in Fig.~\ref{fig:reduction-mappings}a, each PE injects its own
+$g_i$ into the network. The collector receives eight partial sums
+per output.
 
 A reduction network can combine contributions earlier in the
 datapath~\cite{munoz2023stift}. The \emph{Flat} engine in
@@ -58,18 +58,16 @@ router outputs. Each consumes four weights and reads four local
 activations. A collection packet follows the weights, picking up
 each group sum as it becomes available. The link leaving hop $i$
 carries the updated sum $P_{i+1}=P_i+g_i$, starting from $P_0=0$.
-The route determines the order in which the contributions meet.
+The packet route thus defines the reduction order.
 
-\subsection{From a Scalar Sum to Online Attention}
+\subsection{Distributed Reduction for Online Attention}
 
-For attention, Design~2 distributes token positions across workers.
-Suppose two workers each hold one token, with attention scores
-$0$ and $\ln 3$.
-A local softmax assigns probability one to the only token at each
-worker. Averaging the two local outputs would give both values
-equal weight. The global softmax assigns weights $1/4$ and $3/4$.
-The two local outputs alone have lost the information needed to
-recover these proportions.
+Design~2 distributes token positions across workers. Independent
+softmax normalization at each worker discards the relative weights
+of the partitions. For example, two workers holding one token each
+with scores $0$ and $\ln 3$ both assign unit probability to their
+local token. Averaging the two outputs gives equal weights, whereas
+global normalization gives weights of $1/4$ and $3/4$.
 
 \begin{figure}[!t]
     \centering
@@ -80,28 +78,26 @@ recover these proportions.
     \label{fig:reduction-state}
 \end{figure}
 
-Online normalization~\cite{milakov2018online} and blockwise
-attention~\cite{dao2022flashattention} provide a way to keep that
-information. Each worker retains the maximum score $m$, the sum of
+Following online normalization~\cite{milakov2018online} and blockwise
+attention~\cite{dao2022flashattention}, each worker retains the
+maximum score $m$, the sum of
 exponentials $l$ relative to $m$, and the corresponding weighted
 value sum $u$. At each hop, the router rescales the two contributions
 to a common maximum before adding them (Fig.~\ref{fig:reduction-state}).
-In the example, the two sums acquire factors of $1/3$ and $1$,
-so dividing by their combined weight $4/3$ gives the desired
-probabilities. Only the terminal worker computes $u/l$.
-For a fixed head width, the
-state crossing a hop has constant size as the context grows. The
-full key and value history still grows in HBM.
+In the example, rescaling to the global maximum $\ln 3$ yields
+weights of $1/3$ and $1$ and a denominator of $4/3$. Only the
+terminal worker computes $u/l$. For a fixed head width, the
+reduction state has constant size per hop, while the key and value
+history in HBM grows with the context length.
 
-\subsection{What the FPGA Must Deliver}
+\subsection{Bandwidth and Timing Constraints on FPGA Throughput}
 
-A pipelined chain and a tree can accept new operands at the same
-rate even when their first results arrive several cycles apart.
-Sustaining that rate requires both a supply of operands and a
-routable design. For example, each fully occupied Design~1 engine
-consumes four 32-byte weight segments per cycle. Scaling to six
-engines raises the demand to 768 bytes per active cycle. We therefore
-measure cycles, routed frequency, and resource use alongside host
-throughput. For Design~2, we also examine which arithmetic and
-storage resources the two operators share and how accurately the
-fixed-point state preserves the attention result.
+A pipelined chain and an adder tree can sustain the same initiation
+interval despite different pipeline latencies. Their throughput
+depends on operand bandwidth and the clock frequency achieved after
+routing. At full utilization, each Design~1 engine consumes four
+32-byte weight segments per cycle. Six engines require 768 bytes
+per active cycle. We therefore report cycle counts, post-route
+clock frequency, resource utilization, and end-to-end throughput.
+For Design~2, we also characterize hardware reuse across operators
+and quantify the numerical error of fixed-point attention.
