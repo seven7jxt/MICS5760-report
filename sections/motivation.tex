@@ -22,8 +22,8 @@ That rate averages 0.662 useful GEMV MACs per clock over the
 entire decode interval, including attention and host time.
 
 The classifier illustrates the effect of local capacity. In Design~2,
-a worker holds complete weight rows. Its 32~KiB scratchpad fits
-$\lfloor 32{,}768/768\rfloor=42$ rows. Fourteen workers therefore
+a cRouter holds complete weight rows. Its 32~KiB scratchpad fits
+$\lfloor 32{,}768/768\rfloor=42$ rows. The 14 cRouters therefore
 hold 588 rows per full tile. The controller processes 54 full tiles
 and a final 248 rows. The 55 passes account for 42,240 bytes of
 activation payload at the mesh input. The controller serves every
@@ -65,9 +65,9 @@ so the order of the hops defines the order of addition.
 
 \subsection{Distributed Reduction for Online Attention}
 
-Design~2 distributes token positions across workers. Independent
-softmax normalization at each worker discards the relative weights
-of the partitions. For example, two workers holding one token each
+Design~2 distributes token positions across cRouters. Independent
+softmax normalization at each cRouter discards the relative weights
+of the partitions. For example, two cRouters holding one token each
 with scores $0$ and $\ln 3$ both assign unit probability to their
 local token. Averaging the two outputs gives equal weights, whereas
 global normalization gives weights of $1/4$ and $3/4$.
@@ -77,19 +77,19 @@ global normalization gives weights of $1/4$ and $3/4$.
     \includegraphics[width=\linewidth]{figures/shared/reduction-state.pdf}
     \caption{State at one hop. Design~1 adds a local dot product to a
     partial sum. Design~2 merges a local attention state with the state
-    arriving from the preceding worker.}
+    arriving from the preceding cRouter.}
     \label{fig:reduction-state}
 \end{figure}
 
 Following online normalization~\cite{milakov2018online} and blockwise
-attention~\cite{dao2022flashattention}, each worker retains the
+attention~\cite{dao2022flashattention}, each cRouter retains the
 maximum score $m$, the sum of
 exponentials $l$ relative to $m$, and the corresponding weighted
-value sum $u$. At each hop, the router rescales the two contributions
+value sum $u$. At each hop, the cRouter rescales the two contributions
 to a common maximum before adding them (Fig.~\ref{fig:reduction-state}).
 In the example, rescaling to the global maximum $\ln 3$ yields
 weights of $1/3$ and $1$ and a denominator of $4/3$. Only the
-terminal worker computes $u/l$. For a fixed head width, the
+terminal cRouter computes $u/l$. For a fixed head width, the
 reduction state has constant size per hop, while the key and value
 history in HBM grows with the context length.
 

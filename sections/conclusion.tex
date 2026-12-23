@@ -8,11 +8,10 @@ row repeats the same reduction. With matched interfaces and
 multiplier counts, E6 Flat uses 19.1\% fewer decoder LUTs and
 achieves a 3.3\% higher mean decode rate than E6 cmesh.
 
-In online attention, each worker merges the contribution of
-its local KV partition into a running state whose size stays
-fixed as the context grows. The shared mesh reuses projection
-multipliers and scratchpads for this reduction by scheduling
-the two operators sequentially.
+Each cRouter merges its local KV contribution into a fixed-size
+state as the context grows. Scheduling projection and online
+attention sequentially lets the two operators share multipliers
+and scratchpads.
 
 During single-request decoding, the shared mesh can admit
 at most 32 new INT8 weights per cycle for 448 MAC lanes.

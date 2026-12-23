@@ -61,24 +61,20 @@ E6 cmesh and 2.2\% for the shared mesh. This metric averages
 projection work over the entire decode interval, including
 attention and host processing.
 
-Weight delivery is one source of this difference. E6 cmesh
-divides output rows among six engines. Within each engine,
-all 16 virtual rings reuse activations stored at the cRouters.
-Two 512-bit HBM ports supply up to 128 INT8 weights per
-cycle between scale headers, one weight for each multiplier.
+Weight delivery differs between the designs. E6 cmesh divides
+rows among six engines. Each engine's 16 virtual rings reuse
+activations at the cRouters. Two 512-bit HBM ports supply up
+to 128 INT8 weights per cycle between scale headers.
 
-The shared mesh distributes complete rows to 14 workers
-through one 256-bit input. At 32~bytes per cycle and 168~MHz,
-the weight payload takes at least 20.37~ms per token to enter
-the mesh, giving an upper bound of 49.1 tokens/s for this
-configuration. After the workers acknowledge a tile, the
-controller replays the activation vector for those rows.
+The shared mesh sends complete rows to 14 cRouters through
+one 256-bit input. At 168~MHz, injecting 109.5~MB per token
+takes at least 20.37~ms, limiting throughput to 49.1 tokens/s.
+The controller replays the activation vector after the cRouters
+acknowledge each tile.
 
-E6 cmesh also overlaps projection and attention. Its separate
-attention pipeline can score the first heads while the engines
-project keys for later heads. The shared mesh completes
-the query, key, and value projections before switching its
-workers to attention.
+E6 cmesh scores the first attention heads in a separate pipeline
+while projecting keys for later heads. The shared mesh finishes
+the $Q$, $K$, and $V$ projections before its cRouters switch to attention.
 
 \subsection{Hardware Cost and Operator Reuse}
 
@@ -96,8 +92,8 @@ E6 cmesh dedicates 1,158 DSPs to its six integer engines
 uses two UltraRAM FIFOs to buffer scores and exponentials for
 one head.
 
-In the shared mesh, KV slices replace weight rows in the
-worker scratchpads. Each worker uses its projection multipliers
+Each cRouter in the shared mesh replaces weight rows with KV
+slices in its scratchpad. It reuses the projection multipliers
 to score keys and rescale the contribution with the smaller
 maximum before forwarding the merged attention state.
 

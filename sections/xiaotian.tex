@@ -37,61 +37,45 @@ To keep the model control flow and peripheral operators intact, we retain the th
 
 When either \texttt{layer\_pipeline\_1} or \texttt{final\_norm\_1} issues a request, \texttt{cnoc\_service\_1} latches the client owner, operation type (GEMV or Attention), and job ID at admission. This allows both clients to share the same backend without inter-task global resets.
 
+In the course baseline's \texttt{quantize} template, we kept
+the 64-element groups, INT8 outputs, and FP32 scales. To limit
+replication of floating-point units, we removed the outer loop's
+four-way unrolling and pipelining and the cyclic partitioning
+of the two temporary buffers. We use \texttt{fabsf} for the
+absolute value and apply \texttt{PIPELINE II=1} only to the
+inner loops that find the group maximum and quantize the values.
+
 \subsubsection{Single Shared \texorpdfstring{$4\times 4$}{4x4} Mesh and Dual-Mode Routing}
 The synthesized and routed netlist contains a single unified compute controller (\texttt{cnoc\_\allowbreak compute\_\allowbreak controller}), one network interface (\texttt{cnoc\_ni}), and one $4\times 4$ router mesh (\texttt{cnoc\_mesh}), shown in Fig.~\ref{fig:mesh_routes}.
 
 \begin{figure}[!tb]
     \centering
     \includegraphics[width=\linewidth]{figures/xiaotian/mesh_routes.png}
-    \caption{The $4\times 4$ cNoC topology with MC9/MC10, 14 compute workers, and the serpentine reduction route terminating at W11.}
+    \caption{Serpentine route through the $4\times4$ mesh. Packets enter at MC9, traverse all 14 cRouters, and exit through MC10 after cRouter~11.}
     \label{fig:mesh_routes}
 \end{figure}
 
 \begin{itemize}
-    \item \textbf{Node Roles:} Nodes MC9 and MC10 connect to the single NI for packet injection and result collection, respectively. The remaining 14 nodes are homogeneous compute workers, with W11 acting as the terminal reduction node.
-    \item \textbf{Per-Worker Shared Resources:} Each worker includes one 32-lane pipelined INT8 MAC (\texttt{mfu\_mac}) and one 32~KiB synchronous scratchpad SRAM (256-bit wide, 1024 words), giving 448 INT8 MAC lanes and 448~KiB of on-chip SRAM across the mesh.
-    \item \textbf{Two Routing Modes:} Weight tiles and KV slices use X-first XY shortest-path routing from MC9 to the target worker, writing 32~bytes/cycle ($\text{II}=1$) into local SRAM; upon completion, the owner injects a 2-flit XY ACK back to MC10 via local loopback, while the NI maintains a 16-entry in-flight window. GEMV activations and attention \texttt{QUERY}/\texttt{REDUCE} packets follow a fixed serpentine source route traversing all 14 workers ($5 \to 6 \to 7 \to 3 \to 2 \to 1 \to 0 \to 4 \to 8 \to 12 \to 13 \to 14 \to 15 \to 11$) before exiting at MC10.
+    \item \textbf{Node roles.} MC9 injects packets from the NI and MC10 returns results to it. The other 14 nodes are cRouters. Only cRouter~11 performs terminal normalization.
+    \item \textbf{Shared cRouter resources.} Each cRouter has a 32-lane pipelined INT8 MAC (\texttt{mfu\_mac}) and a 32~KiB synchronous scratchpad SRAM (1024 words of 256 bits). The mesh provides 448 INT8 MAC lanes and 448~KiB of SRAM in total.
+    \item \textbf{Routing modes.} Weight tiles and KV slices follow X-first XY shortest paths from MC9 to the destination cRouter. It writes 32~bytes/cycle ($\text{II}=1$) into local SRAM and returns a two-flit XY ACK to MC10 via local loopback. The NI maintains a 16-entry in-flight window. GEMV activations and attention \texttt{QUERY}/\texttt{REDUCE} packets follow a fixed serpentine source route through all 14 cRouters ($5 \to 6 \to 7 \to 3 \to 2 \to 1 \to 0 \to 4 \to 8 \to 12 \to 13 \to 14 \to 15 \to 11$) before exiting at MC10.
 \end{itemize}
 
 \subsubsection{Shared Scratchpad Layout and KV Lifecycle}
-Full-sequence KV history resides in HBM in quantized INT8 format with per-head FP32 scales so that each new token is quantized only once. On chip, each worker's 32~KiB SRAM is time-shared across phases: GEMV uses all 1024 words for weights, whereas attention invalidates GEMV residency (clearing control state only) and partitions the address space into KV storage (words 0--959; for $T \le 128$, at most 10 tokens per worker $\times$ 5 words/token = words 0--49), the 64-element INT8 query (words 960--961), local/merged numerator $u$ (words 962--977, four signed 48-bit values per word), incoming reduction groups (words 978--993), and terminal Q16 outputs at W11 (words 994--1001).
+Each token's keys and values are quantized once and stored in HBM in INT8 with per-head FP32 scales. Each cRouter uses all 1024 scratchpad words for weights during GEMV. Attention invalidates the weights by clearing only the control state. Words 0--959 hold KV slices. For $T \le 128$, each cRouter stores up to 10 tokens (five words per token) in words 0--49. The remaining regions hold the 64-element INT8 query (960--961), local or merged numerator $u$ (962--977, four signed 48-bit values per word), incoming reduction groups (978--993), and terminal Q16 outputs on cRouter~11 (994--1001).
 
 \subsection{In-Transit Fixed-Point Online Softmax}
 \label{sec:d2_softmax}
 
 \subsubsection{Streaming State Merge}
-Each attention job processes one 64-dimensional head with context length $T \in [1, 128]$. The controller assigns contiguous token intervals evenly across the 14 workers (the first $T \bmod 14$ workers receive one extra token; empty partitions set $\text{present}=0$). As shown in Fig.~\ref{fig:online_attention}, execution proceeds in three stages:
+Each attention job processes one 64-dimensional head with context length $T \in [1,128]$. The controller distributes contiguous token intervals evenly across the 14 cRouters. The first $T \bmod 14$ cRouters receive one extra token each. Empty partitions set $\text{present}=0$. Figure~\ref{fig:online_attention} shows the three stages.
 
 \begin{figure}[!tb]
     \centering
     \includegraphics[width=\linewidth]{figures/xiaotian/online_attention.png}
-    \caption{In-transit online attention workflow from KV loading and local state accumulation to state merging along the serpentine route and terminal normalization.}
+    \caption{Online attention on the shared mesh. Each cRouter computes a local state and merges it with the incoming state. Only cRouter~11 normalizes the result.}
     \label{fig:online_attention}
 \end{figure}
-
-\begin{enumerate}
-    \item \textbf{KV Load:} Quantized $K_t$, $V_t$, and scaling gains are loaded via XY routing; all ACKs retire before the next stage.
-    \item \textbf{Query Broadcast and Local Accumulation:} After forwarding the query flits along the serpentine route, each worker computes $\text{dot}_t = q \cdot k_t^\top$ in two passes using its 32-lane MAC, scales it to a fixed-point score $s_t \approx q k_t^\top / 8$, and updates its local state $S = (\text{present}, m, l, u)$ in token order:
-    \begin{equation}
-        \begin{aligned}
-            m &= \max_t s_t, \qquad l = \sum_t e^{s_t - m}, \\
-            u &= \sum_t e^{s_t - m} v_t \in \mathbb{R}^{64}.
-        \end{aligned}
-    \end{equation}
-    \item \textbf{Serpentine Reduction and Terminal Normalization:} The \texttt{REDUCE} packet traverses the serpentine route, merging upstream state $A=(m_A, l_A, u_A)$ with local state $B=(m_B, l_B, u_B)$:
-    \begin{equation}
-        \begin{aligned}
-            m &= \max(m_A, m_B), & \Delta &= |m_A - m_B|, \\
-            a &= e^{m_A - m},      & b      &= e^{m_B - m}, \\
-            l' &= a l_A + b l_B,   & u'     &= a u_A + b u_B.
-        \end{aligned}
-    \end{equation}
-\end{enumerate}
-
-Because the side with the larger maximum always has weight 1, only the smaller side requires an exponential lookup and scaling; if either side is empty, the non-empty side is forwarded directly. The 64-element vector $u$ is streamed in 16 groups of 4 elements so that each worker merges and forwards groups on the fly without buffering multiple full-vector copies.
-
-\subsubsection{Fixed-Point Arithmetic Contract}
-No FP64 hardware is used on the synthesis path. All online softmax operations use deterministic fixed-point integer arithmetic with round-half-away-from-zero (\texttt{round\_away}), as listed in Table~\ref{tab:fp_format}.
 
 \begin{table*}[!t]
     \centering
@@ -109,39 +93,52 @@ No FP64 hardware is used on the synthesis path. All online softmax operations us
         Denominator $l$ & unsigned 20-bit (Q12) & $4096 \le l \le 128 \times 4096$ \\
         Decoded $V_{\text{Q20}}$ & signed 36-bit (Q20) & $V_{\text{int8}} \times \text{value\_gain}$, $|V| < 2^{35}$ \\
         Numerator $u[0..63]$ & signed 48-bit (Q20) & Wide accumulator to prevent overflow \\
-        Reciprocal $r$ & unsigned 31-bit & $r = \lfloor 2^{42}/l \rfloor$, W11 only \\
+        Reciprocal $r$ & unsigned 31-bit & $r = \lfloor 2^{42}/l \rfloor$, cRouter~11 only \\
         Output $q[0..63]$ & signed 32-bit (Q16) & $\text{round\_away}(u_i \cdot r / 2^{34})$, converted to FP32 outside mesh \\
         \bottomrule
     \end{tabularx}
 \end{table*}
 
-Each worker stores the exponential coefficients in a $1024 \times 13$-bit synchronous ROM generated offline (\texttt{attention\_\allowbreak exp\_\allowbreak lut}, one RAMB18 per worker). The ROM uses $\text{index} = (\Delta + 8) \gg 4$ and returns 0 for $\Delta > 16384$ with a fixed 2-cycle latency. One 13-bit coefficient register is reused for $l$ and all 16 vector groups, with zero-multiply bypasses for $c \in \{0, 4096\}$. All intermediate products retain full 81-bit precision before rounding and range checking. Any overflow raises a sticky error flag.
-
-\subsubsection{Arithmetic Hardware Reuse}
-To avoid adding a separate multiplier array or per-worker dividers, two reuse mechanisms are employed:
-\begin{itemize}
-    \item \textbf{MAC reuse via radix-128 multiplication.} The \texttt{mfu\_\allowbreak wide\_\allowbreak multiply} module taps four group sums from level~3 of the existing 5-level adder tree inside \texttt{mfu\_mac} (5-cycle latency, zero extra multipliers). Wide multiplications ($48\times 14$ for scaling, $48\times 33$ for terminal normalization) are decomposed into 8-bit radix-128 digits, issued over multiple cycles into the 32-lane INT8 MAC, and accumulated via Horner shifts. Out-of-context synthesis of this client takes 1,175 LUTs, 663 FFs, 0 DSPs, and 0 BRAMs.
-    \item \textbf{Terminal normalization.} Only W11 is configured with \texttt{TERMINAL=1}. Its iterative reciprocal unit, \texttt{attention\_\allowbreak reciprocal}, computes $r = \lfloor 2^{42}/l \rfloor$ in 43 cycles using 55 LUTs, 81 FFs, and 0 DSPs. W11 then reuses \texttt{mfu\_\allowbreak wide\_\allowbreak multiply} to produce eight 256-bit Q16 output words.
-\end{itemize}
-
-\subsection{Physical Implementation and Congestion Resolution}
-\label{sec:d2_phys}
-
-Initial full-platform builds on the Alveo U55C failed during Vivado routing with \textbf{Congestion Level~7} (\texttt{Route 35-3}). Analysis of placement and congestion reports led to three targeted reductions:
-
 \begin{enumerate}
-    \item \textbf{HLS quantization pragmas.} The outer loop in the original \texttt{quantize} template used \texttt{UNROLL factor=4} and \texttt{PIPELINE}. Vitis HLS fully unrolled the 64-iteration inner loops four times, creating a major local routing hotspot. Removing the outer unroll/pipeline while keeping inner \texttt{PIPELINE II=1} preserved bit-exact behavior, reduced \texttt{quantize\_768}/\texttt{2048} to 1,817/1,749 LUTs, and cut full-chip LUT usage by roughly 135k.
-    \item \textbf{Attention Endpoint Port Specialization:} In the production $4\times 4$ topology, each worker's attention datapath only uses two ports (LOCAL and the downstream port on the serpentine route) rather than all five router ports, allowing redundant ingress classification logic to be pruned.
-    \item \textbf{Production Sparse Router Turn Masks:} Because legal production traffic only follows XY LOAD, XY LOCAL ACK, and the fixed serpentine route, we applied a constant 25-bit turn mask per router inside \texttt{cnoc\_compute\_subsystem} (illegal turns still trigger the sticky protocol fault). Across the 70 outputs of the 14 workers, 27 outputs have no legal production turn. Synthesis pruned all 27 unused header decoders and redundant crossbar paths, reducing the shared RTL service by \textbf{48,393 LUTs (-15.46\%)} (312,980 to 264,587), \textbf{23,737 FFs (-10.24\%)}, and \textbf{54 DSPs (-27.98\%)}.
+    \item \textbf{KV Load:} Quantized $K_t$, $V_t$, and scaling gains are loaded via XY routing; all ACKs retire before the next stage.
+    \item \textbf{Query Broadcast and Local Accumulation:} After forwarding the query flits along the serpentine route, each cRouter computes $\text{dot}_t = q \cdot k_t^\top$ in two passes using its 32-lane MAC, scales it to a fixed-point score $s_t \approx q k_t^\top / 8$, and updates its local state $S = (\text{present}, m, l, u)$ in token order:
+    \begin{equation}
+        \begin{aligned}
+            m &= \max_t s_t, \qquad l = \sum_t e^{s_t - m}, \\
+            u &= \sum_t e^{s_t - m} v_t \in \mathbb{R}^{64}.
+        \end{aligned}
+    \end{equation}
+    \item \textbf{Serpentine Reduction and Terminal Normalization:} The \texttt{REDUCE} packet traverses the serpentine route, merging upstream state $A=(m_A, l_A, u_A)$ with local state $B=(m_B, l_B, u_B)$:
+    \begin{equation}
+        \begin{aligned}
+            m &= \max(m_A, m_B), & \Delta &= |m_A - m_B|, \\
+            a &= e^{m_A - m},      & b      &= e^{m_B - m}, \\
+            l' &= a l_A + b l_B,   & u'     &= a u_A + b u_B.
+        \end{aligned}
+    \end{equation}
 \end{enumerate}
 
-With sparse turn masks enabled, post-placement congestion dropped from 12 Level~7 window entries to zero Level~7 entries (maximum Level~6), with SLR0/1/2 CLB occupancies of 75.27\%, 53.56\%, and 14.23\%, and SLL utilizations of 30.39\% (SLR0--1) and 22.60\% (SLR1--2). Vivado 2023.2 routed all \textbf{739,506 routable nets} with zero write-bitstream DRC errors. Vitis automatic clock scaling selected \textbf{168~MHz} for the DATA clock (450~MHz HBM); static timing analysis at 168~MHz verified \textbf{WNS = +0.003~ns} and \textbf{WHS = +0.005~ns} with zero setup, hold, or pulse-width violations, and all 157 numeric bus-skew constraints passed (minimum slack +1.701~ns).
+Because the side with the larger maximum always has weight 1, only the smaller side requires an exponential lookup and scaling; if either side is empty, the non-empty side is forwarded directly. The 64-element vector $u$ is streamed in 16 groups of 4 elements so that each cRouter merges and forwards groups on the fly without buffering multiple full-vector copies.
+
+\subsubsection{Fixed-Point Arithmetic Contract}
+Table~\ref{tab:fp_format} lists the fixed-point formats used
+by the online softmax datapath. All operations use integer
+arithmetic with ties rounded away from zero (\texttt{round\_away}).
+
+Each cRouter stores the exponential coefficients in a $1024 \times 13$-bit synchronous ROM generated offline (\texttt{attention\_\allowbreak exp\_\allowbreak lut}, one RAMB18 per cRouter). The ROM uses $\text{index} = (\Delta + 8) \gg 4$ and returns 0 for $\Delta > 16384$ with a fixed 2-cycle latency. One 13-bit coefficient register is reused for $l$ and all 16 vector groups, with zero-multiply bypasses for $c \in \{0, 4096\}$. All intermediate products retain full 81-bit precision before rounding and range checking. Any overflow raises a sticky error flag.
+
+\subsubsection{Arithmetic Hardware Reuse}
+The cRouters share arithmetic between projections and attention. Only the terminal cRouter needs a reciprocal unit.
+\begin{itemize}
+    \item \textbf{MAC reuse via radix-128 multiplication.} The \texttt{mfu\_\allowbreak wide\_\allowbreak multiply} module taps four group sums from level~3 of the existing 5-level adder tree inside \texttt{mfu\_mac} (5-cycle latency, zero extra multipliers). Wide multiplications ($48\times 14$ for scaling, $48\times 33$ for terminal normalization) are decomposed into 8-bit radix-128 digits, issued over multiple cycles into the 32-lane INT8 MAC, and accumulated via Horner shifts. Out-of-context synthesis of this client takes 1,175 LUTs, 663 FFs, 0 DSPs, and 0 BRAMs.
+    \item \textbf{Terminal normalization.} Only cRouter~11 is configured with \texttt{TERMINAL=1}. Its iterative reciprocal unit, \texttt{attention\_\allowbreak reciprocal}, computes $r = \lfloor 2^{42}/l \rfloor$ in 43 cycles using 55 LUTs, 81 FFs, and 0 DSPs. It then reuses \texttt{mfu\_\allowbreak wide\_\allowbreak multiply} to produce eight 256-bit Q16 output words.
+\end{itemize}
 
 \subsection{Experimental Results}
 \label{sec:d2_results}
 
 \subsubsection{Functional Verification}
-Verilator regressions covering MAC/wide-multiply arbitration, terminal reciprocal, per-worker LOCAL/MERGE under randomized backpressure and resets, and full $4\times 4$ shared-service switching (GEMV $\leftrightarrow$ Attention, multi-owner distribution, masked-turn faults) matched the independent Python integer reference bit-for-bit. Production 1-token Vitis HLS csim (\texttt{Once} $\to$ \texttt{upon}, 170 GEMVs and 288 attention heads) achieved logits relative L2 errors of 0.163\% and 0.465\% with matching top-1 predictions. On the U55C board, three greedy 32-token runs from the prompt \texttt{Once} produced text identical to the HLS baseline.
+Verilator regressions covering MAC/wide-multiply arbitration, terminal reciprocal, LOCAL/MERGE in each cRouter under randomized backpressure and resets, and full $4\times 4$ shared-service switching (GEMV $\leftrightarrow$ Attention, multi-owner distribution, illegal routing turns) matched the independent Python integer reference bit-for-bit. Production 1-token Vitis HLS csim (\texttt{Once} $\to$ \texttt{upon}, 170 GEMVs and 288 attention heads) achieved logits relative L2 errors of 0.163\% and 0.465\% with matching top-1 predictions. On the U55C board, three greedy 32-token runs from the prompt \texttt{Once} produced text identical to the HLS baseline.
 
 \subsubsection{Online Softmax Numerical Accuracy}
 We evaluated real model Q/K traces across 12 layers $\times$ 12 heads $\times$ 7 context lengths ($T \in \{1, 2, 8, 16, 32, 64, 128\}$, 1,008 heads total). Using unit basis vectors for $V$ to extract effective probabilities from Q16 outputs, Table~\ref{tab:softmax_acc} reports the maximum absolute probability error per head across the 864 non-trivial heads ($T \ge 2$) against PyTorch FP32.
@@ -165,7 +162,13 @@ We evaluated real model Q/K traces across 12 layers $\times$ 12 heads $\times$ 7
 With real $V$ tensors and identical Q10 scores and Q20 values, the weighted output vector relative L2 error has a median of \textbf{0.256\%} and P99 of \textbf{0.697\%}. The worst-case head at each length was also replayed on the full $4\times 4$ mesh Verilator model and matched the integer model bit-for-bit. Thus, upstream INT8 quantization dominates the probability discrepancy, while the fixed-point online softmax approximation stays within 0.249 percentage points.
 
 \subsubsection{On-Board End-to-End Decode Throughput}
-Both hardware images were benchmarked on the same Alveo U55C card (\texttt{fpga06}) using identical weights, tokenizer, single-request prompt (\texttt{Once}), and greedy decoding (warm-up followed by three 32-token runs; timing includes kernel launch/wait, logits readback, and CPU sampling, excluding image load and prefill). Results are listed in Table~\ref{tab:throughput}.
+Design~2 met timing on the Alveo U55C at 168~MHz with HBM
+at 450~MHz. We ran both images on the same card with the same
+weights and tokenizer. After warm-up, we measured three runs
+of 32 tokens each using greedy decoding from \texttt{Once}.
+Table~\ref{tab:throughput} reports the median. Timing includes
+kernel launch and execution, logits readback, and CPU sampling.
+It excludes image loading and prefill.
 
 \begin{table}[!tb]
     \centering
@@ -213,10 +216,13 @@ Table~\ref{tab:resources} compares post-route utilization for the full board, in
 \subsection{Limitations}
 \label{sec:d2_limits}
 
-Design~2 is a working prototype with several clear limitations:
-\begin{enumerate}
-    \item \textbf{Low Effective MAC Utilization:} Dividing the $1.095 \times 10^8$ GEMV MACs per token by total decode time yields 9.67 effective GEMV MACs/cycle across 448 lanes ($\approx 2.16\%$ of theoretical peak). Throughput is currently bounded by single-NI (256-bit MC9/MC10) injection/collection bandwidth, HBM latency, attention time, and per-token host launch overhead.
-    \item \textbf{Clock Frequency Bottleneck (168~MHz):} The worst routed path under the 250~MHz target runs from a platform reset register in SLR0 to a remote worker control enable (13 LUT levels, 4.56~ns route delay). Adding local synchronous reset registers at router boundaries could improve frequency.
-    \item \textbf{Residual Hardware Redundancy:} Although sparse turn masks removed 27 unused header decoders, 13,154 flip-flops remain in unused worker egress queues in the routed netlist. Furthermore, most wide arithmetic still maps to LUTs while whole-chip DSP utilization is only 3.29\%.
-    \item \textbf{Evaluation Scope:} On-board timing covers single-request short-context greedy decoding (32 tokens from \texttt{Once}). Per-operator board breakdowns at $T=128$, batched inference, and corpus-level perplexity remain to be measured.
-\end{enumerate}
+Design~2 sustains 9.67 effective GEMV MACs per cycle across
+448 lanes, or 2.16\% of peak. All weight tiles enter through
+one 256-bit interface, and projections and attention share the
+same cRouters. The end-to-end measurements include host and
+memory access time and do not isolate individual operators.
+
+The board tests cover single-request greedy decoding of
+32 tokens from \texttt{Once}. Batched decoding, throughput
+at a context length of 128, and corpus-level perplexity
+remain unmeasured.

@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mxfile host="app.diagrams.net" compressed="false">
+  <diagram id="online" name="Online attention per head">
+    <mxGraphModel page="1" pageScale="1" pageWidth="1230" pageHeight="504" background="#FFFFFF" grid="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="input" value="" vertex="1" parent="1" style="rounded=0;html=0;whiteSpace=wrap;fillColor=#FFFFFF;strokeColor=#000000;strokeWidth=2;fontFamily=Arial;fontColor=#000000;fontSize=23;fontStyle=0;align=center;verticalAlign=middle;spacing=2;dashed=0;">
+          <mxGeometry as="geometry" x="35" y="32" width="290" height="212" />
+        </mxCell>
+        <mxCell id="input-title" value="HLS input" vertex="1" parent="1" style="rounded=0;html=0;whiteSpace=wrap;fillColor=none;strokeColor=none;strokeWidth=2;fontFamily=Arial;fontColor=#000000;fontSize=24;fontStyle=1;align=center;verticalAlign=middle;spacing=2;dashed=0;">
+          <mxGeometry as="geometry" x="42" y="49" width="276" height="48" />
+        </mxCell>
+        <mxCell id="input-body" value="Current Q from layer&#10;Cached K/V from HBM" vertex="1" parent="1" style="rounded=0;html=0;whiteSpace=wrap;fillColor=none;strokeColor=none;strokeWidth=2;fontFamily=Arial;fontColor=#000000;fontSize=22;fontStyle=0;align=center;verticalAlign=middle;spacing=2;dashed=0;">
+          <mxGeometry as="geometry" x="40" y="117" width="280" height="82" />
+        </mxCell>
+        <mxCell id="local" value="" vertex="1" parent="1" style="rounded=0;html=0;whiteSpace=wrap;fillColor=#FFFFFF;strokeColor=#000000;strokeWidth=2;fontFamily=Arial;fontColor=#000000;fontSize=23;fontStyle=0;align=center;verticalAlign=middle;spacing=2;dashed=0;">
+          <mxGeometry as="geometry" x="397" y="32" width="386" height="212" />
+        </mxCell>
+        <mxCell id="local-title" value="Local reduction per cRouter" vertex="1" parent="1" style="rounded=0;html=0;whiteSpace=wrap;fillColor=none;strokeColor=none;strokeWidth=2;fontFamily=Arial;fontColor=#000000;fontSize=24;fontStyle=1;align=center;verticalAlign=middle;spacing=2;dashed=0;">
+          <mxGeometry as="geometry" x="401" y="49" width="378" height="48" />
+        </mxCell>
+        <mxCell id="local-body" value="Score Q against local keys&#10;Update max, denominator&#10;and weighted value sum" vertex="1" parent="1" style="rounded=0;html=0;whiteSpace=wrap;fillColor=none;strokeColor=none;strokeWidth=2;fontFamily=Arial;fontColor=#000000;fontSize=22;fontStyle=0;align=center;verticalAlign=middle;spacing=2;dashed=0;">
+          <mxGeometry as="geometry" x="402" y="112" width="376" height="90" />
+        </mxCell>
+        <mxCell id="merge" value="" vertex="1" parent="1" style="rounded=0;html=0;whiteSpace=wrap;fillColor=#FFFFFF;strokeColor=#000000;strokeWidth=2;fontFamily=Arial;fontColor=#000000;fontSize=23;fontStyle=0;align=center;verticalAlign=middle;spacing=2;dashed=0;">
+          <mxGeometry as="geometry" x="858" y="32" width="338" height="212" />
+        </mxCell>
+        <mxCell id="merge-title" value="In-transit merge" vertex="1" parent="1" style="rounded=0;html=0;whiteSpace=wrap;fillColor=none;strokeColor=none;strokeWidth=2;fontFamily=Arial;fontColor=#000000;fontSize=24;fontStyle=1;align=center;verticalAlign=middle;spacing=2;dashed=0;">
+          <mxGeometry as="geometry" x="861" y="49" width="332" height="48" />
+        </mxCell>
+        <mxCell id="merge-body" value="Merge incoming state&#10;with the local state&#10;at each cRouter" vertex="1" parent="1" style="rounded=0;html=0;whiteSpace=wrap;fillColor=none;strokeColor=none;strokeWidth=2;fontFamily=Arial;fontColor=#000000;fontSize=22;fontStyle=0;align=center;verticalAlign=middle;spacing=2;dashed=0;">
+          <mxGeometry as="geometry" x="866" y="112" width="322" height="90" />
+        </mxCell>
+        <mxCell id="terminal" value="" vertex="1" parent="1" style="rounded=0;html=0;whiteSpace=wrap;fillColor=#FFFFFF;strokeColor=#000000;strokeWidth=2;fontFamily=Arial;fontColor=#000000;fontSize=23;fontStyle=0;align=center;verticalAlign=middle;spacing=2;dashed=0;">
+          <mxGeometry as="geometry" x="858" y="322" width="338" height="150" />
+        </mxCell>
+        <mxCell id="terminal-title" value="Terminal cRouter 11" vertex="1" parent="1" style="rounded=0;html=0;whiteSpace=wrap;fillColor=none;strokeColor=none;strokeWidth=2;fontFamily=Arial;fontColor=#000000;fontSize=24;fontStyle=1;align=center;verticalAlign=middle;spacing=2;dashed=0;">
+          <mxGeometry as="geometry" x="862" y="334" width="330" height="42" />
+        </mxCell>
+        <mxCell id="terminal-body" value="Normalize once&#10;and emit Q16 output" vertex="1" parent="1" style="rounded=0;html=0;whiteSpace=wrap;fillColor=none;strokeColor=none;strokeWidth=2;fontFamily=Arial;fontColor=#000000;fontSize=22;fontStyle=0;align=center;verticalAlign=middle;spacing=2;dashed=0;">
+          <mxGeometry as="geometry" x="862" y="384" width="330" height="68" />
+        </mxCell>
+        <mxCell id="output" value="" vertex="1" parent="1" style="rounded=0;html=0;whiteSpace=wrap;fillColor=#FFFFFF;strokeColor=#000000;strokeWidth=2;fontFamily=Arial;fontColor=#000000;fontSize=23;fontStyle=0;align=center;verticalAlign=middle;spacing=2;dashed=0;">
+          <mxGeometry as="geometry" x="397" y="322" width="386" height="150" />
+        </mxCell>
+        <mxCell id="output-title" value="HLS output" vertex="1" parent="1" style="rounded=0;html=0;whiteSpace=wrap;fillColor=none;strokeColor=none;strokeWidth=2;fontFamily=Arial;fontColor=#000000;fontSize=24;fontStyle=1;align=center;verticalAlign=middle;spacing=2;dashed=0;">
+          <mxGeometry as="geometry" x="401" y="334" width="378" height="42" />
+        </mxCell>
+        <mxCell id="output-body" value="Convert Q16 to FP32 and&#10;return the head to the layer" vertex="1" parent="1" style="rounded=0;html=0;whiteSpace=wrap;fillColor=none;strokeColor=none;strokeWidth=2;fontFamily=Arial;fontColor=#000000;fontSize=21;fontStyle=0;align=center;verticalAlign=middle;spacing=2;dashed=0;">
+          <mxGeometry as="geometry" x="402" y="384" width="376" height="68" />
+        </mxCell>
+        <mxCell id="feed" edge="1" parent="1" style="html=0;rounded=0;strokeColor=#000000;strokeWidth=2;endArrow=block;endFill=1;startArrow=none;startFill=1;dashed=0;">
+          <mxGeometry as="geometry" relative="1">
+            <mxPoint as="sourcePoint" x="325" y="140" />
+            <mxPoint as="targetPoint" x="397" y="140" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="collect" edge="1" parent="1" style="html=0;rounded=0;strokeColor=#000000;strokeWidth=2;endArrow=block;endFill=1;startArrow=none;startFill=1;dashed=0;">
+          <mxGeometry as="geometry" relative="1">
+            <mxPoint as="sourcePoint" x="783" y="140" />
+            <mxPoint as="targetPoint" x="858" y="140" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="normalize" edge="1" parent="1" style="html=0;rounded=0;strokeColor=#000000;strokeWidth=2;endArrow=block;endFill=1;startArrow=none;startFill=1;dashed=0;">
+          <mxGeometry as="geometry" relative="1">
+            <mxPoint as="sourcePoint" x="1027" y="244" />
+            <mxPoint as="targetPoint" x="1027" y="322" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="return" edge="1" parent="1" style="html=0;rounded=0;strokeColor=#000000;strokeWidth=2;endArrow=block;endFill=1;startArrow=none;startFill=1;dashed=0;">
+          <mxGeometry as="geometry" relative="1">
+            <mxPoint as="sourcePoint" x="858" y="396" />
+            <mxPoint as="targetPoint" x="783" y="396" />
+          </mxGeometry>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
