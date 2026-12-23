@@ -1,32 +1,22 @@
-\section{Discussion and Conclusion}
+% !TeX root = ../main.tex
+\section{Conclusion}
 \label{sec:conclusion}
 
-For dense GEMV, both engines in Design~1 sustain four 32-term
-dot products per active cycle once their pipelines fill. The
-difference lies in how they deliver the operands and combine the
-products. Across 66 profiled forward calls, the six-engine mesh
-uses 34.50 million cycles at 206~MHz. Flat uses 35.86 million cycles
-at 222~MHz and finishes each call 3.55\% sooner on average. The
-worst timing path in both decoders lies in attention cache control,
-so the achieved clock reflects placement of the surrounding decoder
-as well as the engine. The clearest cost of the mesh appears in
-the engine logic, where the crossbars and link registers account for
-much of the additional area.
+In a cNoC, the packet route defines the reduction order.
+Dense GEMV makes little use of this flexibility because each
+row repeats the same reduction. With matched interfaces and
+multiplier counts, E6 Flat uses 19.1\% fewer decoder LUTs and
+achieves a 3.3\% higher mean decode rate than E6 cmesh.
 
-Design~2 shows how the role of a router can change within a layer.
-The scratchpad that held weight rows now holds a slice of the
-attention history. The multipliers that formed dot products also
-rescale partial attention states. Keeping these operations on one
-mesh leaves the HLS clients responsible for the original layer
-sequence and memory access. The controller still has to load each
-weight tile and replay its activations, as the classifier example
-in Section~\ref{sec:motivation} illustrates.
+In online attention, each worker merges the contribution of
+its local KV partition into a running state whose size stays
+fixed as the context grows. The shared mesh reuses projection
+multipliers and scratchpads for this reduction by scheduling
+the two operators sequentially.
 
-The comparisons have different scopes. Design~1 reports mean
-throughput over 64-token runs and decoder resources excluding the
-platform shell. Design~2 reports median throughput over 32-token
-runs and whole-board resources. Its $8.18\times$ speedup over the
-course baseline includes changes to projections, attention, and
-data delivery. A comparison with an otherwise identical decoder
-using a separate attention unit would isolate the performance and
-area effects of sharing the mesh.
+During single-request decoding, the shared mesh can admit
+at most 32 new INT8 weights per cycle for 448 MAC lanes.
+Our FPGA results suggest using in-transit reduction where each
+hop can summarize many local contributions, and matching
+the number of MAC lanes to the available input bandwidth
+and the reuse of each operand.

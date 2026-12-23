@@ -1,0 +1,108 @@
+% !TeX root = ../main.tex
+\section{Performance and Hardware Cost Comparison}
+\label{sec:comparison}
+
+Table~\ref{tab:comparison} compares the six-engine cmesh
+configuration of Design~1 with the shared mesh of Design~2.
+Both run the same 12-layer model on the U55C and decode
+greedily from \emph{Once}. Host timing excludes prefill.
+We report the mean of five 64-token runs for E6 cmesh and
+the median of three 32-token runs for the shared mesh.
+
+% E6 cmesh: cnoc_submission/ruichi/final/e6-cmesh/bin/forward.xclbin
+% SHA-256 a7af10caa8a455795f3c061467945209d6041e4a790d28d60b7d99f25a536c41
+% SYSTEM_METADATA, system_diagram_metadata.xclbin.platform.static_used
+% (routed). The decoder_1 entry separately reproduces tab:area.
+% Shared mesh: same full-board scope as tab:resources.
+% KV layout per layer and token, including both K and V:
+% E6 decoder_config.h: 2 * 12 heads * 64 FP32 elements * 4 B.
+% Shared cnoc_attention_transport.hpp: 2 * (24 + 2) words * 32 B.
+\begin{table}[!htb]
+\centering
+\caption{Single-request decode performance, KV storage, and
+post-route resource use on the U55C}
+\label{tab:comparison}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrr@{}}
+\toprule
+Metric & Design~1 (E6 cmesh) & Design~2 (shared)\\
+\midrule
+Decode rate (tokens/s) & 328.19 & 14.829\\
+Tokens/s per DSP & 0.173 & 0.050\\
+Clock (MHz) & 206 & 168\\
+INT8 MAC lanes & 768 & 448\\
+Peak GEMV (GMAC/s) & 158.21 & 75.26\\
+Effective GEMV (GMAC/s) & 35.94 & 1.62\\
+Effective GEMV utilization & 22.72\% & 2.16\%\\
+\midrule
+\multicolumn{3}{@{}l}{\emph{KV cache in HBM}}\\
+Storage format & FP32 & INT8 + FP32 scales\\
+Bytes per token per layer & 6,144 & 1,664\\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Full board including the platform shell}}\\
+LUTs & 375,063 & 409,155\\
+FFs & 551,338 & 435,450\\
+BRAM tiles & 647.5 & 483\\
+URAM blocks & 2 & 0\\
+DSP blocks & 1,892 & 297\\
+\bottomrule
+\end{tabular*}
+\end{table}
+
+\subsection{Throughput and Weight Delivery}
+
+E6 cmesh achieves $22.1\times$ the reported decode rate of the
+shared mesh and $3.47\times$ its throughput per DSP. The ratio
+of peak GEMV rates is $2.10\times$. We compute effective GEMV
+utilization by multiplying the decode rate by 109.5 million
+projection MACs per token and dividing by peak MAC/s. For both
+systems, this metric counts projection work over the full decode
+interval, including attention and host processing.
+
+The two designs differ in how they deliver the 109.5~MB of
+INT8 weights required per token. E6 cmesh partitions output
+rows across six engines. Each engine keeps activations at its
+routers and streams weights from two 512-bit HBM ports. Between
+scale headers, these ports supply up to 128 weights per cycle
+for the engine's 128 multipliers.
+
+The shared mesh distributes complete rows to 14 workers
+through one 256-bit input. At 32~bytes per cycle and 168~MHz,
+the weight payload takes at least 20.37~ms per token to enter
+the mesh, giving an upper bound of 49.1 tokens/s for this
+configuration. After the workers acknowledge a tile, the
+controller replays the activation vector for those rows.
+
+The schedules also differ at the boundary between projection
+and attention. E6 starts scoring the first heads while the
+engines project keys for later heads. The shared mesh completes
+the query, key, and value projections before switching its
+workers to attention.
+
+\subsection{Hardware Cost and Operator Reuse}
+
+\begin{samepage}
+We extracted full-board resource counts from both routed
+\texttt{.xclbin} images, including the platform shell omitted
+from Table~\ref{tab:area}. Relative to E6 cmesh, the shared
+mesh uses 84.3\% fewer DSPs, 25.4\% fewer BRAM tiles, 21.0\%
+fewer FFs, and 9.1\% more LUTs.
+\par
+\end{samepage}
+
+The six E6 projection engines together use 1,158 DSPs
+(Table~\ref{tab:area}). Each engine routes weights on a fixed
+four-cycle schedule. The FP32 attention pipeline buffers scores
+and exponentials for a full head in two URAM FIFOs.
+
+In the shared mesh, KV slices replace weight rows in the
+worker scratchpads. Each worker uses its projection multipliers
+to score keys and rescale the contribution with the smaller
+maximum before forwarding the merged attention state.
+
+Including scales and padding, the INT8 KV cache uses 72.9\%
+fewer bytes per position than the FP32 cache in E6. Maximum
+probability error in the shared mesh rose from 0.249 percentage
+points with identical scores to 1.949 points when including
+query and key quantization (Table~\ref{tab:softmax_acc}).
