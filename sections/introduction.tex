@@ -6,11 +6,12 @@ During single-request decoding, a large language model (LLM)
 accesses its weights and a growing history of attention keys and
 values for each new token~\cite{zhang2024llmcompass,shazeer2019fast}.
 Limited on-chip storage forces large weight matrices to be processed
-in tiles. In our shared-mesh FPGA decoder, the vocabulary classifier
+in tiles. In our shared-mesh decoder (Design~2), the vocabulary classifier
 applies 24.6~MB of INT8 weights to a 768-byte activation vector to
-produce 32,000 scores. The workers have 448~KiB of aggregate local
-storage. The controller therefore buffers the activation vector
-once and injects it into the mesh for each of the 55 weight tiles
+produce 32,000 scores. Its 14 compute nodes, called workers in
+Design~2, have 448~KiB of aggregate local storage. The controller
+therefore buffers the activation vector once and injects it
+into the mesh for each of the 55 weight tiles
 (Section~\ref{sec:motivation}).
 
 The partitioning of each tile determines the communication required
@@ -28,27 +29,31 @@ delivery to a remote collector.
 Processing in the network-on-chip (PiN)~\cite{lu2023pin} moves
 arithmetic onto the communication path. Lu and Liu applied this idea
 to convolution in a computational NoC (cNoC)~\cite{lu2024cnoc}.
-A computational router performs \emph{in-transit computation} by
-combining a local contribution with the partial result in a passing
-packet and forwarding the updated packet.
+A computational router (cRouter) performs \emph{in-transit
+computation} by combining a local contribution with the partial
+result in a passing packet and forwarding the updated packet.
 
-For dense projections, the assignment of products to output rows
-is fixed at synthesis time. An FPGA can implement this reduction
-with fixed wiring and pipelined adder trees. A mesh incurs additional
-logic and register costs for routing at each hop. The same routers
+With multiply--accumulate (MAC) units in the routers, a
+cNoC can shift the unit of computation from an individual PE
+to a path. For a dot product, each hop adds a group of products
+to the running sum. Design~1 uses this mapping for dense
+projections and evaluates the cost of both operand delivery
+and accumulation.
+
+Design~2 explores reuse across operators. The same routers
 can also support attention by merging partial weighted sums and
 normalization factors across token positions. This mapping permits
 the two operators to share multipliers and local storage.
 
-We evaluate the cost of in-transit reduction and the reuse of
-router resources across operators in two implementations of the
-same 12-layer decoder on an AMD Alveo U55C.
+We implement both designs for the same 12-layer decoder on
+an AMD Alveo U55C.
 \begin{itemize}
-    \item \emph{Cost of distributed projection.} Ruichi Han
-    (Section~\ref{sec:design1}) compares mesh and centralized engines
-    with matched multiplier counts and interfaces. The six-engine
-    mesh uses fewer cycles in a profiled run, yet the centralized
-    decoder finishes sooner at its higher clock frequency.
+    \item \emph{Mapping INT8 dot products to network paths.}
+    Ruichi Han (Section~\ref{sec:design1}) maps each 32-term
+    dot product to eight cRouter outputs. A $4\times4$ mesh
+    interleaves 16 virtual rings and shares multipliers across
+    ports. At four and six engines, we compare cmesh with
+    Flat under the same interface and multiplier budget.
     \item \emph{Reuse across operators.} Xiaotian Jiang
     (Section~\ref{sec:design2}) maps projections and online attention
     to a single $4\times4$ mesh. We characterize arithmetic and

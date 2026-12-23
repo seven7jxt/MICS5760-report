@@ -14,7 +14,7 @@ Our model has 12 layers of width 768 and a feed-forward width of
 2,048. Each layer applies four attention projections and three
 feed-forward projections. Together with the classifier, these give
 85 matrix--vector multiplications (GEMVs) per token. They account
-for 109.5 million INT8 multiply--accumulates (MACs), in addition
+for 109.5 million INT8 MACs, in addition
 to the work of 144 attention heads across the layers. The course
 high-level synthesis (HLS) decoder runs at 300~MHz and delivers
 1.813 tokens/s in the 32-token test (Table~\ref{tab:throughput}).
@@ -28,37 +28,40 @@ hold 588 rows per full tile. The controller processes 54 full tiles
 and a final 248 rows. The 55 passes account for 42,240 bytes of
 activation payload at the mesh input. The controller serves every
 pass from its local copy of the 768 bytes supplied by HLS.
-Design~1 keeps activations at the routers and streams successive
-weight segments from high-bandwidth memory (HBM).
+Design~1 distributes a copy of the activation vector across
+the cRouters on each path. The cRouters reuse these activations
+as successive rows of weights stream from high-bandwidth
+memory (HBM).
 
 \subsection{Reduction Architectures for Dot Products}
 
 \begin{figure}[!t]
     \centering
     \includegraphics[width=\linewidth]{figures/shared/reduction-mappings.pdf}
-    \caption{Three ways to sum eight groups of four products. Panel (a)
-    shows a conceptual PE mapping. Panels (b) and (c) show the reduction
-    paths implemented in Design~1. Each circle in (c) marks one router hop.}
+    \caption{Three ways to form one 32-term dot product. (a) Eight PEs
+    send partial sums to one endpoint. (b) Flat uses an adder tree.
+    (c) cmesh accumulates the sum along a path.}
     \label{fig:reduction-mappings}
 \end{figure}
 
-Design~1 partitions a 32-term dot product into eight groups of
-four products. With $g_i$ denoting the sum of group $i$, the
-output is $y=\sum_{i=0}^{7}g_i$. In the endpoint-based mapping
-in Fig.~\ref{fig:reduction-mappings}a, each PE injects its own
-$g_i$ into the network. The collector receives eight partial sums
-per output.
+Design~1 partitions a 32-term dot product into eight groups
+of four products. If $g_i$ is the sum of group $i$, the result
+is $y=\sum_{i=0}^{7}g_i$. In the conceptual mapping in
+Fig.~\ref{fig:reduction-mappings}(a), each of eight PEs sends
+one $g_i$ to a common endpoint, which adds all eight partial
+sums to produce $y$.
 
 A reduction network can combine contributions earlier in the
-datapath~\cite{munoz2023stift}. The \emph{Flat} engine in
-Fig.~\ref{fig:reduction-mappings}b connects pairs of groups to
-adders in a fixed three-level tree. In \emph{cmesh}
-(Fig.~\ref{fig:reduction-mappings}c), a weight packet visits eight
-router outputs. Each consumes four weights and reads four local
-activations. A collection packet follows the weights, picking up
-each group sum as it becomes available. The link leaving hop $i$
-carries the updated sum $P_{i+1}=P_i+g_i$, starting from $P_0=0$.
-The packet route thus defines the reduction order.
+datapath~\cite{munoz2023stift}. We implement two such mappings
+in Design~1. The \emph{Flat} engine connects the eight group
+sums to a fixed three-level adder tree
+(Fig.~\ref{fig:reduction-mappings}(b)). The \emph{cmesh} engine
+maps the same groups to successive output ports along a path
+(Fig.~\ref{fig:reduction-mappings}(c)). At hop $i$, the cRouter
+takes four weights from the packet and multiplies them by four
+local activations to form $g_i$. A running sum follows the same
+path, starting at $P_0=0$. Each hop forwards $P_{i+1}=P_i+g_i$,
+so the order of the hops defines the order of addition.
 
 \subsection{Distributed Reduction for Online Attention}
 
@@ -92,12 +95,12 @@ history in HBM grows with the context length.
 
 \subsection{Bandwidth and Timing Constraints on FPGA Throughput}
 
-A pipelined chain and an adder tree can sustain the same initiation
-interval despite different pipeline latencies. Their throughput
-depends on operand bandwidth and the clock frequency achieved after
-routing. At full utilization, each Design~1 engine consumes four
-32-byte weight segments per cycle. Six engines require 768 bytes
-per active cycle. We therefore report cycle counts, post-route
-clock frequency, resource utilization, and end-to-end throughput.
+A pipelined chain of adders and an adder tree can produce
+results at the same rate once their pipelines fill. Sustaining
+that rate requires enough memory bandwidth. Each Design~1
+engine consumes four 32-byte weight segments per active cycle.
+Six engines therefore need 768 bytes per cycle at full utilization.
+We measure end-to-end throughput and examine how the choice of
+datapath affects latency, resource use, and clock frequency.
 For Design~2, we also characterize hardware reuse across operators
 and quantify the numerical error of fixed-point attention.
