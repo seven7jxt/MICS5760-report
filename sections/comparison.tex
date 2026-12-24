@@ -63,8 +63,7 @@ attention and host processing.
 
 Weight delivery differs between the designs. E6 cmesh divides
 rows among six engines. Each engine's 16 virtual rings reuse
-activations at the cRouters. Two 512-bit HBM ports supply up
-to 128 INT8 weights per cycle between scale headers.
+activations at the cRouters. Each engine receives up to 128 INT8 weights per cycle through two 512-bit HBM ports between scale headers. Across six engines, the twelve ports supply up to 768 weights per cycle.
 
 The shared mesh sends complete rows to 14 cRouters through
 one 256-bit input. At 168~MHz, injecting 109.5~MB per token
