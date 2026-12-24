@@ -97,13 +97,22 @@ The RTL service contains one compute controller, one network interface
     before exiting at MC10.
 \end{itemize}
 
-Because all traffic patterns are known at build time, we simplify the
-routers to match them. Synthesis-time turn pruning removes every
-crossbar turn not used by XY loads, XY ACKs, or the serpentine path.
+\begin{figure}[!b]
+    \centering
+    \includegraphics[width=\linewidth]{figures/xiaotian/cnoc_datapath.pdf}
+    \caption{cRouter architecture. Design~2 replaces the eight virtual
+    channels shown at each input with a single four-flit FIFO and uses
+    the local port for ACK loopback.}
+    \label{fig:crouter_arch}
+\end{figure}
+
+Loads bypass the MFU at intermediate hops (Fig.~\ref{fig:crouter_arch}).
+Since all routes are known at build time, synthesis removes every
+crossbar turn unused by XY loads, XY ACKs, or the serpentine path.
 Each cRouter's attention endpoint also narrows its ingress mux from five
 ports to two: the local port and its serpentine predecessor. To keep
 control paths local for timing closure, crossbar ownership is registered
-in one-hot form, router inputs use two-entry FIFOs, and mesh fault
+in one-hot form, router outputs use two-entry FIFOs, and mesh fault
 signals are combined through two register stages before reaching the NI
 and controller.
 
