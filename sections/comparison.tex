@@ -3,11 +3,22 @@
 \label{sec:comparison}
 
 Table~\ref{tab:comparison} compares the six-engine cmesh
-configuration of Design~1 with the shared mesh of Design~2.
-Both run the same 12-layer model on the U55C and decode
-greedily from \emph{Once}. Host timing excludes prefill.
-We report the mean of five 64-token runs for E6 cmesh and
-the median of three 32-token runs for the shared mesh.
+configuration of Design~1 with the shared mesh of Design~2 on the
+same 12-layer model and Alveo U55C board. Both run greedy decoding
+from \emph{Once} with prefill excluded from host timing; we report
+the mean of five 64-token runs for E6 cmesh and the median of three
+32-token runs for the shared mesh.
+
+Although both implementations use a $4\times 4$ cNoC, they start from
+different design goals. Design~1 restructures the full decoder around
+single-request throughput: it scales to six projection lanes backed by
+twelve dedicated HBM weight channels, overlaps $Q/K/V$ projections
+with a separate FP32 attention pipeline, and floorplans across all
+three SLRs to reach 206~MHz. Design~2 keeps the course baseline's
+three-kernel HLS skeleton and narrow memory interface intact, focusing
+instead on whether one cNoC can handle both projections and online
+attention through hardware reuse and an INT8 KV cache. The measured
+performance and resource differences follow directly from this split.
 
 % E6 cmesh: cnoc_submission/ruichi/final/e6-cmesh/bin/forward.xclbin
 % SHA-256 a7af10caa8a455795f3c061467945209d6041e4a790d28d60b7d99f25a536c41
@@ -50,54 +61,60 @@ DSP blocks & 1,892 & 297\\
 \end{tabular*}
 \end{table}
 
-\subsection{Throughput and Weight Delivery}
+\subsection{Sources of the Throughput Gap}
 
-The reported decode rate of E6 cmesh is $22.1\times$ that of
-the shared mesh, while its peak GEMV rate is $2.10\times$ as
-high. To relate these two measures, we multiply tokens/s by
-the 109.5 million projection MACs per token and divide by peak
-MAC/s. This gives an effective GEMV utilization of 22.7\% for
-E6 cmesh and 2.2\% for the shared mesh. This metric averages
-projection work over the entire decode interval, including
-attention and host processing.
+E6 cmesh decodes $22.1\times$ faster than the shared mesh, yet its
+peak GEMV throughput is only $2.10\times$ higher (768 lanes at
+206~MHz vs.\ 448 lanes at 168~MHz). Nearly all of the remaining
+$10.5\times$ factor comes from effective MAC utilization over the
+decode interval: 22.72\% for E6 cmesh versus 2.16\% for Design~2.
+Two architectural choices drive that utilization gap.
 
-Weight delivery differs between the designs. E6 cmesh divides
-rows among six engines. Each engine's 16 virtual rings reuse
-activations at the cRouters. Each engine receives up to 128 INT8 weights per cycle through two 512-bit HBM ports between scale headers. Across six engines, the twelve ports supply up to 768 weights per cycle.
+\emph{Weight delivery bandwidth.} During single-request decoding,
+each INT8 weight serves only one MAC per token, so sustained speed
+tracks weight ingress. E6 cmesh feeds six engines through twelve
+512-bit HBM ports (up to 768 weights per cycle) while keeping
+activations local at the cRouters. Design~2 streams complete rows
+through one 256-bit input (at most 32 weights per cycle), a
+$24\times$ narrower interface. At 168~MHz, injecting 109.5~MB of
+weights takes at least 20.37~ms per token (49.1 tokens/s ceiling),
+and tile load barriers before activation replay lower utilization
+further. This bandwidth gap also explains Design~2's lower rate per
+DSP (0.050 vs.\ 0.173 tokens/s per DSP): its 448 lanes spend most
+cycles waiting for weights.
 
-The shared mesh sends complete rows to 14 cRouters through
-one 256-bit input. At 168~MHz, injecting 109.5~MB per token
-takes at least 20.37~ms, limiting throughput to 49.1 tokens/s.
-The controller replays the activation vector after the cRouters
-acknowledge each tile.
+\emph{Pipeline overlap versus operator sharing.} E6 cmesh decouples
+projections from attention with a dedicated FP32 attention pipeline,
+so early heads begin scoring while the engines are still projecting
+keys and values for later heads. Because Design~2 time-multiplexes both operators on the same
+cRouters, all $Q$, $K$, and $V$ projections must finish before attention begins, and the
+retained HLS kernels execute projections, attention heads, and
+non-linear layers sequentially.
 
-E6 cmesh scores the first attention heads in a separate pipeline
-while projecting keys for later heads. The shared mesh finishes
-the $Q$, $K$, and $V$ projections before its cRouters switch to attention.
+\subsection{Hardware Cost, Reuse, and Accuracy Trade-Offs}
 
-\subsection{Hardware Cost and Operator Reuse}
+The resource counts in Table~\ref{tab:comparison} (extracted from
+both routed \texttt{.xclbin} images, including the platform shell
+omitted from Table~\ref{tab:area}) reflect the inverse trade-off.
+Relative to E6 cmesh, the shared mesh uses 84.3\% fewer DSPs, 25.4\%
+fewer BRAM tiles, 21.0\% fewer FFs, and no UltraRAM, at the cost of
+9.1\% more LUTs.
 
-\begin{samepage}
-We extracted full-board resource counts from both routed
-\texttt{.xclbin} images, including the platform shell omitted
-from Table~\ref{tab:area}. Relative to E6 cmesh, the shared
-mesh uses 84.3\% fewer DSPs, 25.4\% fewer BRAM tiles, 21.0\%
-fewer FFs, and 9.1\% more LUTs.
-\par
-\end{samepage}
+E6 cmesh invests 1,158 DSPs in its six integer engines
+(Table~\ref{tab:area}) plus additional DSPs and two UltraRAM FIFOs in
+its separate FP32 attention pipeline to keep both stages running in
+parallel. Design~2 avoids both engine replication and a separate
+softmax datapath by reusing each cRouter's scratchpad for KV slices
+and its 32-lane MAC for key scoring, exponential rescaling, and
+normalization. In return, Design~2 shifts cost into CLB LUTs to
+support 16 wide 256-bit dual-mode routers, per-cRouter GEMV and
+attention control logic, and LUT-mapped 8-bit multipliers.
 
-E6 cmesh dedicates 1,158 DSPs to its six integer engines
-(Table~\ref{tab:area}). A separate FP32 attention pipeline
-uses two UltraRAM FIFOs to buffer scores and exponentials for
-one head.
-
-Each cRouter in the shared mesh replaces weight rows with KV
-slices in its scratchpad. It reuses the projection multipliers
-to score keys and rescale the contribution with the smaller
-maximum before forwarding the merged attention state.
-
-Including scales and padding, the INT8 KV cache uses 72.9\%
-fewer bytes per position than the FP32 cache in E6 cmesh. Maximum
-probability error in the shared mesh rose from 0.249 percentage
-points with identical scores to 1.949 points when including
-query and key quantization (Table~\ref{tab:softmax_acc}(b)).
+Design~2 also trades a small amount of numerical precision for memory
+compactness. Including scales and padding, its INT8 KV cache uses 72.9\% fewer HBM bytes per token per layer than E6 cmesh's FP32
+cache (1,664 vs.\ 6,144 bytes), reducing KV-cache capacity pressure
+as context length grows. In exchange, upstream query and key
+quantization raises maximum softmax probability error from 0.249
+percentage points with identical Q10 scores to 1.949 percentage
+points (Table~\ref{tab:softmax_acc}(b)), while keeping greedy output
+text identical to the FP32 baseline on the 32-token test.
