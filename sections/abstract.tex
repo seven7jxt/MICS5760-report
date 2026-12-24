@@ -15,10 +15,10 @@ while Flat reaches 339.0 tokens/s using 19.1\% fewer decoder lookup
 tables. The second design maps both projections and fixed-point online
 attention onto a single $4\times 4$ mesh, reusing each cRouter's
 multipliers and scratchpad to merge constant-size attention states
-along the route. On 32-token runs, this shared mesh reaches
-14.8 tokens/s ($8.18\times$ the course baseline) and keeps fixed-point
-softmax probability error within 0.249 percentage points given
-identical input scores. These results show that fixed adder trees
-outperform routed reductions on regular dense projections, whereas
-cNoC paths fit better when routers reuse hardware across operators or
-summarize local context.
+along the route. On 32-token runs, the shared mesh achieves a median
+of 14.8 tokens/s ($8.18\times$ the course baseline). With identical
+input scores, the maximum observed absolute difference between
+fixed-point and FP32 softmax probabilities was 0.249 percentage
+points. These results quantify the hardware cost of routing regular
+reductions through a mesh and demonstrate how cRouters reuse
+arithmetic and storage across projections and attention.

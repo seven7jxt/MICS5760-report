@@ -2,24 +2,21 @@
 \section{Design 2: Shared-Mesh cNoC with In-Transit Online Softmax}
 \label{sec:design2}
 
-Design~2 runs both linear projections (GEMV) and multi-head
-self-attention on a single $4\times 4$ cNoC on the AMD Alveo U55C.
-Rather than adding a dedicated floating-point softmax engine, the
-cRouters perform fixed-point online softmax and value aggregation along
-the packet reduction path. Both operators share each cRouter's integer
-multiply--accumulate (MAC) lanes and local scratchpad.
+The course decoder completes the $Q$, $K$, and $V$ projections before
+attention begins. Design~2 exploits this schedule to run both
+operations on a single $4\times 4$ cNoC. Each cRouter reuses its
+integer MAC lanes and scratchpad to compute dot products, update
+online softmax statistics, and aggregate values.
 
 \subsection{System Architecture}
 \label{sec:d2_arch}
 
 \subsubsection{HLS--RTL Partitioning}
-We keep the three high-level synthesis (HLS) kernels from the course
-baseline: embedding lookup, the layer pipeline, and final normalization
-with the classifier. Their HBM bank assignments and inter-kernel
-AXI-Stream links remain unchanged. All linear projections and attention
-heads are offloaded to one free-running RTL service kernel over 256-bit
-AXI-Stream data ports and 64-bit request and status ports
-(Fig.~\ref{fig:hls_dataflow} and Table~\ref{tab:hls_rtl_split}).
+We retain the three HLS kernels, their HBM bank assignments, and
+the AXI-Stream links between them (Fig.~\ref{fig:hls_dataflow}).
+The layer pipeline and classifier share one free-running RTL service.
+Each request schedules one GEMV or one attention head on the mesh.
+Table~\ref{tab:hls_rtl_split} summarizes the changes to the baseline.
 
 \begin{figure}[!tb]
     \centering
@@ -40,137 +37,96 @@ AXI-Stream data ports and 64-bit request and status ports
         \toprule
         Stage & Course HLS baseline & Design~2 (HLS + shared cNoC) \\
         \midrule
-        Kernels \& host & 3 HLS kernels; CPU sampling & Same 3 HLS kernels + 1 free-running RTL service; CPU sampling \\
-        Non-linear ops & RMSNorm, RoPE, SwiGLU, residual, quantization & Unchanged layer order; kept in HLS \\
-        Linear layers (GEMV) & HLS \texttt{matmul} for $Q/K/V/O$, FFN, classifier & Layer pipeline and classifier share the RTL service for INT8 dot products; FP32 scaling in HLS \\
-        Attention \& KV cache & FP32 KV in HBM; two-pass softmax in HLS & Quantized INT8 KV + FP32 scales in HBM (1,664~B/token/layer); in-mesh scoring, online softmax, and $V$ aggregation; Q16-to-FP32 in HLS \\
+        Layer operations & RMSNorm, RoPE, SwiGLU, residual addition and quantization in HLS & Same operations and layer order in HLS \\
+        Projections and classifier & HLS \texttt{matmul} & INT8 dot products on the mesh and FP32 scaling in HLS \\
+        Attention & FP32 attention in HLS & Scoring, online softmax and value aggregation on the mesh with Q16-to-FP32 conversion in HLS \\
+        KV cache in HBM & FP32 (6,144~B/token/layer) & INT8 with FP32 scales (1,664~B/token/layer) \\
         \bottomrule
     \end{tabularx}
 \end{table*}
 
-Both the layer pipeline and the classifier issue jobs to the same RTL
-service. When admitting a request, the service alternates priority
-between the two clients and latches the active client, operation type
-(GEMV or attention), and job ID until the job completes. Because
-ownership is tracked per job, switching clients or operators requires
-no global reset.
+We extend the baseline activation quantizer to $Q$, $K$, and $V$.
+Each group of 64 INT8 values shares one FP32 scale. To limit
+floating-point unit replication, we remove four-way unrolling and
+pipelining from the outer loop and cyclic partitioning from the
+temporary buffers. Only the inner loops for maximum search and
+quantization target an initiation interval of one cycle.
 
-Design~2 reuses the baseline's 64-element group quantizer not only for
-layer activations, but also for $K$, $V$, and $Q$ before KV-cache writes
-and attention. To limit floating-point unit replication in HLS, we kept
-the 64-element groups, INT8 outputs, and FP32 scales, while removing
-four-way outer-loop unrolling, outer-loop pipelining, and cyclic
-partitioning of the two temporary buffers. Only the inner loops that
-find the group maximum and quantize the elements use
-\texttt{PIPELINE II=1}, with \texttt{fabsf} for the absolute value.
-
-\subsubsection{Single Shared \texorpdfstring{$4\times 4$}{4x4} Mesh and Dual-Mode Routing}
-The RTL service contains one compute controller, one network interface
-(NI), and one $4\times 4$ router mesh (Fig.~\ref{fig:mesh_routes}).
+\subsubsection{Shared Mesh and Dual-Mode Routing}
+One controller issues descriptors to a network interface (NI) that
+injects packets at MC9 and collects results at MC10
+(Fig.~\ref{fig:mesh_routes}). Each of the 14 cRouters provides
+32 INT8 MAC lanes and a 32~KiB scratchpad, for a total of 448 lanes
+and 448~KiB of local storage.
 
 \begin{figure}[!tb]
     \centering
     \includegraphics[width=\linewidth]{figures/xiaotian/mesh_routes.png}
-    \caption{Serpentine route through the $4\times 4$ mesh. Packets enter
-    at MC9, traverse all 14 cRouters, and exit through MC10 after
-    cRouter~11.}
+    \caption{The serpentine compute route visits all 14 cRouters in
+    15 hops from MC9 to MC10. cRouter~11 is the last compute node.}
     \label{fig:mesh_routes}
 \end{figure}
 
-\begin{itemize}
-    \item \emph{Node roles.} MC9 injects packets from the NI and MC10
-    returns results to it. The remaining 14 nodes are cRouters, and only
-    cRouter~11 includes terminal normalization logic.
-    \item \emph{Shared cRouter resources.} Each cRouter has a 32-lane
-    pipelined INT8 MAC and a 32~KiB synchronous scratchpad SRAM
-    (1,024 words of 256 bits), giving 448 INT8 MAC lanes and 448~KiB of
-    local storage across the mesh.
-    \item \emph{Dual-mode routing.} Weight tiles and KV slices travel
-    along X-first XY shortest paths from MC9 to their destination
-    cRouter. Each destination cRouter writes payload beats to local SRAM
-    at 32~bytes/cycle and returns a two-flit XY acknowledgment (ACK) to
-    MC10 through local loopback, with up to 16 transactions in flight at
-    the NI. Compute traffic (GEMV activation and result packets, and
-    attention \texttt{QUERY}/\texttt{REDUCE} packets) follows a fixed
-    14-hop serpentine source route
-    ($5 \to 6 \to 7 \to 3 \to 2 \to 1 \to 0 \to 4 \to 8 \to 12 \to 13 \to 14 \to 15 \to 11$)
-    before exiting at MC10.
-\end{itemize}
+Each weight row or KV slice has a single destination, so loads take
+X-first XY shortest paths and bypass the MFU at intermediate hops
+(Fig.~\ref{fig:crouter_arch}). Once all destinations acknowledge
+their loads, compute packets follow a fixed serpentine source route.
+This route delivers the same input to every cRouter and sets the
+order in which the cRouters contribute to the result.
 
 \begin{figure}[!b]
     \centering
     \includegraphics[width=\linewidth]{figures/xiaotian/cnoc_datapath.pdf}
-    \caption{cRouter architecture. Design~2 replaces the eight virtual
-    channels shown at each input with a single four-flit FIFO and uses
-    the local port for ACK loopback.}
+    \caption{cRouter datapath. Design~2 uses one virtual channel per
+    input in place of the eight shown. The local port reinjects load
+    acknowledgments into the mesh.}
     \label{fig:crouter_arch}
 \end{figure}
 
-Loads bypass the MFU at intermediate hops (Fig.~\ref{fig:crouter_arch}).
-Since all routes are known at build time, synthesis removes every
-crossbar turn unused by XY loads, XY ACKs, or the serpentine path.
-Each cRouter's attention endpoint also narrows its ingress mux from five
-ports to two: the local port and its serpentine predecessor. To keep
-control paths local for timing closure, crossbar ownership is registered
-in one-hot form, router outputs use two-entry FIFOs, and mesh fault
-signals are combined through two register stages before reaching the NI
-and controller.
+\subsubsection{GEMV and Scratchpad Reuse}
+For an input of width $N$, each cRouter holds up to
+$\lfloor 32{,}768/N\rfloor$ complete INT8 weight rows. It computes
+each row independently, so GEMV needs no cross-router reduction.
+The controller replays the buffered activation vector once per tile.
+Each cRouter applies successive 32-byte flits to its rows and writes
+one 32-bit sum per 64-element group into reserved slots at the end
+of the same packet. HLS applies the FP32 scales and sums the groups
+to form each output.
 
-\subsubsection{GEMV Dataflow and Shared Scratchpad}
-For linear projections, each cRouter holds complete output rows, so dot
-products require no partial-sum reduction across routers. Given an input
-width $N \in [64, 2{,}048]$ (a multiple of 64), each cRouter fits
-$\lfloor 32{,}768/N \rfloor$ rows in its 32~KiB scratchpad, or up to
-448~KiB across the 14 cRouters per tile. Each projection tile runs in
-three steps:
-\begin{enumerate}
-    \item \emph{Weight load.} The controller sends weight rows and their
-    row-index maps via XY routing and waits at a load barrier until all
-    tile ACKs return.
-    \item \emph{Activation sweep.} The controller injects the buffered
-    activation vector in 32-byte flits along the serpentine route. On
-    each flit, every cRouter sweeps its local rows through the 32-lane
-    MAC (7-cycle latency). Two 32-element chunks accumulate into one
-    64-element quantization group sum in a synchronous accumulator RAM,
-    using write-to-read forwarding to handle back-to-back updates to the
-    same row, and completed group sums are written to a local result
-    store.
-    \item \emph{Result collection and scaling.} A result packet then
-    traverses the serpentine route. Each cRouter consults its row map to
-    insert its 32-bit group sums into the packet and skips unowned
-    slots. On the HLS side, a \texttt{DATAFLOW} wrapper sends weights
-    and group scales in 16-row batches, unpacks the returned sums, and
-    applies FP32 scales. A 16,384-entry scale FIFO holds up to two full
-    448~KiB tiles plus one batch so scales never stall across a tile
-    boundary.
-\end{enumerate}
+When attention begins, the cRouters overwrite the weight tile with
+the current head's KV slices, query, and reduction state
+(Table~\ref{tab:d2_reuse}). The full KV history stays in HBM.
+After the last head, the output projection reuses the scratchpads
+for weights.
 
-Switching from GEMV to attention invalidates resident weights in control
-state alone, without clearing SRAM. Whereas GEMV uses all 1,024
-scratchpad words for weights, attention partitions the same 1,024 words
-into four fixed regions:
-\begin{itemize}
-    \item \emph{Words 0--959 (KV slices):} for $T \le 128$, each cRouter
-    holds up to 10 tokens in words 0--49. Each token takes five words:
-    one word of integer score and value gains, two words for the INT8
-    key, and two words for the INT8 value.
-    \item \emph{Words 960--961 (query):} the 64-byte INT8 query vector.
-    \item \emph{Words 962--993 (reduction state):} words 962--977 hold
-    the local or merged numerator $u$ and words 978--993 buffer incoming
-    merge groups, packed as four signed 48-bit values per word.
-    \item \emph{Words 994--1,001 (terminal output):} the eight Q16
-    output words produced on cRouter~11.
-\end{itemize}
+\begin{table}[!tb]
+    \centering
+    \caption{Hardware reuse across operators in Design~2}
+    \label{tab:d2_reuse}
+    \footnotesize
+    \setlength{\tabcolsep}{3pt}
+    \renewcommand{\arraystretch}{1.12}
+    \begin{tabularx}{\linewidth}{@{}l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X@{}}
+        \toprule
+        Resource & GEMV & Online attention \\
+        \midrule
+        Scratchpad & Complete weight rows & KV slice, query and reduction state \\
+        INT8 MAC lanes & Group dot products & Key scoring, rescaling and normalization \\
+        XY routes & Load weight rows & Load KV slices \\
+        Serpentine route & Broadcast activations and collect group sums & Broadcast the query and merge local states \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
 
 \subsection{In-Transit Fixed-Point Online Softmax}
 \label{sec:d2_softmax}
 
 \subsubsection{Streaming State Merge}
-Each attention job evaluates one 64-dimensional head over context length
-$T \in [1, 128]$. The controller splits the $T$ tokens into contiguous
-intervals across the 14 cRouters, giving one extra token to the first
-$T \bmod 14$ cRouters; empty partitions set $\text{present}=0$.
-Figure~\ref{fig:online_attention} shows the three stages:
+For each 64-dimensional head, the controller divides the $T$ token
+positions ($1\le T\le 128$) into contiguous intervals across the
+14 cRouters. Each cRouter receives at most $\lceil T/14\rceil$
+key--value pairs. Figure~\ref{fig:online_attention} shows how the
+mesh combines the local results.
 
 \begin{figure}[!tb]
     \centering
@@ -181,137 +137,100 @@ Figure~\ref{fig:online_attention} shows the three stages:
     \label{fig:online_attention}
 \end{figure}
 
-\begin{enumerate}
-    \item \emph{KV load.} Quantized keys $K_t$, values $V_t$, and
-    integer scaling gains are loaded over XY paths. All ACKs retire
-    before the query starts.
-    \item \emph{Query broadcast and local accumulation.} The controller
-    sends the 64-byte query along the serpentine route. After forwarding
-    the query flits, each cRouter computes $\text{dot}_t = q \cdot k_t^\top$
-    in two passes on its 32-lane MAC, scales it to a Q10 score
-    $s_t \approx q k_t^\top / 8$, and updates its local state
-    $S = (\text{present}, m, l, u)$ in token order:
-    \begin{equation}
-        \begin{aligned}
-            m &= \max_t s_t, \qquad l = \sum_t e^{s_t - m}, \\
-            u &= \sum_t e^{s_t - m} v_t \in \mathbb{R}^{64}.
-        \end{aligned}
-    \end{equation}
-    \item \emph{Serpentine reduction and terminal normalization.} A
-    \texttt{REDUCE} packet traverses the serpentine route and merges the
-    upstream state $A=(m_A, l_A, u_A)$ with the local state
-    $B=(m_B, l_B, u_B)$ at each hop:
-    \begin{equation}
-        \begin{aligned}
-            m &= \max(m_A, m_B), & \Delta &= |m_A - m_B|, \\
-            a &= e^{m_A - m},      & b      &= e^{m_B - m}, \\
-            l' &= a l_A + b l_B,   & u'     &= a u_A + b u_B.
-        \end{aligned}
-    \end{equation}
-\end{enumerate}
+After the KV load, a \texttt{QUERY} packet broadcasts the query.
+Let $\hat q,\hat k_t,\hat v_t$ denote INT8 vectors with scales
+$\alpha_q,\alpha_{k,t},\alpha_{v,t}$. Each cRouter computes the
+64-term dot product in two passes over its 32 lanes. Before
+fixed-point rounding, the score for token $t$ is
+$s_t=(\alpha_q\alpha_{k,t}/8)\,\hat q\hat k_t^\top$.
+For its local interval $I$, the cRouter accumulates the state
+\begin{equation}
+    \begin{aligned}
+        m &= \max_{t\in I} s_t, \qquad
+        l = \sum_{t\in I} e^{s_t-m}, \\
+        u &= \sum_{t\in I} e^{s_t-m}\,\alpha_{v,t}\hat v_t .
+    \end{aligned}
+\end{equation}
 
-The side with the larger maximum always has weight 1, so only the
-smaller side needs an exponential lookup and scaling. If either side is
-empty, the non-empty state is forwarded directly. To avoid buffering
-multiple full-vector copies, the 64-element numerator $u$ streams in 16
-groups of four elements, so each cRouter merges and forwards groups on
-the fly.
+A \texttt{REDUCE} packet carries the running state along the
+serpentine route. At each hop, the cRouter merges the incoming
+state $A$ and its local state $B$ using a common maximum,
+\begin{equation}
+    \begin{aligned}
+        m &= \max(m_A,m_B), \\
+        a &= e^{m_A-m}, \qquad b=e^{m_B-m}, \\
+        l &= a l_A+b l_B, \qquad u=a u_A+b u_B .
+    \end{aligned}
+\end{equation}
+At least one coefficient equals one, so a single exponential lookup
+suffices for the merge. Empty partitions forward the incoming state
+unchanged. Each cRouter merges and forwards four elements of $u$ at a
+time. Only cRouter~11 normalizes the final vector as $u/l$.
 
-\subsubsection{Fixed-Point Arithmetic Contract}
-Table~\ref{tab:fp_format} lists the fixed-point formats along the online
-softmax datapath. All scaling and normalization shifts use integer
-arithmetic with ties rounded away from zero (\texttt{round\_away}).
-During KV prefetch, HLS converts each token's per-head FP32 scales
-($s_q, s_k, s_v$) into two unsigned 32-bit integer gains:
-$\text{score\_gain} = \text{round}(s_q s_k \cdot 2^{21})$ and
-$\text{value\_gain} = \text{round}(s_v \cdot 2^{20})$. The $2^{21}$
-factor already folds in $1/\sqrt{64} = 2^{-3}$, so shifting
-$\text{dot}_t \cdot \text{score\_gain}$ right by 14 bits places the
-score $s_t$ in Q10.
+\subsubsection{Arithmetic Hardware Reuse}
+The projection MAC computes query--key dot products directly.
+Rescaling and normalization also require wider products, up to
+$48\times 33$ bits. We express each operand in radix~128 so that
+each digit fits in a signed INT8 lane. Each group of eight lanes
+sums the digit products for one column of a wide multiplication.
+The four groups process up to four vector elements in parallel.
 
-\begin{table*}[!t]
+An adapter reads the four intermediate sums from the MAC adder
+tree and combines successive columns from most to least significant
+using a seven-bit shift and an addition. Only cRouter~11 needs a
+divider to compute the reciprocal of $l$, which it reuses for all
+64 output elements. In out-of-context synthesis, the adapter uses
+1,175 LUTs and 663 FFs, and the divider uses 55 LUTs and 81 FFs.
+Neither requires additional DSPs.
+
+\subsubsection{Fixed-Point Representation}
+During KV prefetch, HLS folds the query and key scales and the
+$1/\sqrt{64}$ factor into a score gain and converts the value scale
+to a second gain. Each cRouter uses a lookup table for
+$e^{-|m_A-m_B|}$ and shares the coefficient across the denominator
+and vector updates. Table~\ref{tab:fp_format} lists the formats.
+Scaling and normalization round ties away from zero.
+
+\begin{table}[!tb]
     \centering
-    \caption{Fixed-point formats for in-transit online softmax}
+    \caption{Fixed-point formats for online attention}
     \label{tab:fp_format}
     \footnotesize
     \renewcommand{\arraystretch}{1.1}
-    \begin{tabularx}{\linewidth}{@{}ll >{\raggedright\arraybackslash}X@{}}
+    \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}Xlr@{}}
         \toprule
-        Quantity & Format / width & Notes \\
+        Quantity & Storage & Fractional bits \\
         \midrule
-        $q, k_t, v_t$ & signed INT8 & Baseline group-64 symmetric quantization \\
-        Score $s_t$, max $m$ & signed 32-bit (Q10) & $\text{round\_away}(\text{dot}_t \cdot \text{score\_gain} / 2^{14})$, $\text{score\_gain} = \text{round}(s_q s_k \cdot 2^{21})$ \\
-        Exp.\ coeff.\ $c$ & unsigned 13-bit (Q12) & $[0, 4{,}096]$, where $4{,}096 \equiv 1.0$ \\
-        Denominator $l$ & unsigned 20-bit (Q12) & $4{,}096 \le l \le 128 \times 4{,}096$ \\
-        Decoded $V_{\text{Q20}}$ & signed 36-bit (Q20) & $v_t \times \text{value\_gain}$, $\text{value\_gain} = \text{round}(s_v \cdot 2^{20})$, $|V| < 2^{35}$ \\
-        Numerator $u[0..63]$ & signed 48-bit (Q20) & Wide accumulator to prevent overflow \\
-        Reciprocal $r$ & unsigned 31-bit (Q30) & $r = \lfloor 2^{42}/l \rfloor$, cRouter~11 only \\
-        Output $o[0..63]$ & signed 32-bit (Q16) & $\text{round\_away}(u_i \cdot r / 2^{34})$, converted to FP32 in HLS \\
+        Score $s_t$ and maximum $m$ & Signed 32-bit & 10 \\
+        Exponential coefficient & Unsigned 13-bit & 12 \\
+        Denominator $l$ & Unsigned 20-bit & 12 \\
+        Rescaled value & Signed 36-bit & 20 \\
+        Numerator $u$ & Signed 48-bit & 20 \\
+        Reciprocal of $l$ & Unsigned 31-bit & 30 \\
+        Normalized output & Signed 32-bit & 16 \\
         \bottomrule
     \end{tabularx}
-\end{table*}
-
-Each cRouter stores the exponential table in an offline-generated
-$1{,}024 \times 13$-bit synchronous ROM (one RAMB18 per cRouter) with a
-two-cycle latency. The table is indexed by
-$\text{index} = (\Delta + 8) \gg 4$ and returns 0 when
-$\Delta > 16{,}384$ or $\text{index} \ge 1{,}024$. One 13-bit
-coefficient register is reused across $l$ and all 16 vector groups, with
-zero-multiply bypasses for $c \in \{0, 4{,}096\}$. All intermediate
-products keep full 81-bit signed precision before rounding and range
-checking, and any overflow sets a sticky fault flag.
-
-\subsubsection{Arithmetic Hardware Reuse}
-Each cRouter reuses its 32-lane MAC for both projections and all wide
-multiplications in attention. Only cRouter~11 adds a small divider.
-
-\emph{Radix-128 MAC reuse.} Attention requires five wide
-multiplications: score scaling ($32\times 33$), denominator scaling
-($32\times 14$), value decoding ($8\times 33$), numerator scaling
-($48\times 14$), and terminal normalization ($48\times 33$). Rather than
-instantiating wide multipliers, we decompose each operand into radix-128
-digits: a sign-extended top byte and 7-bit non-negative lower digits, up
-to seven digits for a 48-bit value. Four vector elements run in parallel
-across four 8-lane groups, filling all 32 lanes of the existing INT8
-MAC.
-
-A wide-multiply adapter taps the four 8-lane sums from level~3 of the
-five-level MAC adder tree (5-cycle latency) and accumulates the columns
-in descending order with fixed 7-bit shifts. The adapter needs no DSPs
-or barrel shifters; out-of-context synthesis takes 1,175 LUTs, 663 FFs,
-0 DSPs, and 0 BRAMs. An ownership tag travels alongside each operation
-in the MAC pipeline so GEMV and attention share the unit without
-flushing it.
-
-\emph{Terminal normalization.} Only cRouter~11 includes the iterative
-restoring divider. It computes $r = \lfloor 2^{42}/l \rfloor$ in 43
-cycles using 55 LUTs, 81 FFs, and 0 DSPs, then reuses the wide-multiply
-adapter to produce eight 256-bit Q16 output words.
+\end{table}
 
 \subsection{Experimental Results}
 \label{sec:d2_results}
 
 \subsubsection{Functional Verification}
-Twenty-three Verilator regressions verify the RTL against an independent
-Python integer reference. Unit tests cover router primitives, switch
-allocation and pruned turns (including illegal routing turns), NI
-in-flight windows, shared MAC and wide-multiply arbitration, and
-terminal reciprocal division. System tests cover local and merge
-attention under random backpressure and resets, as well as full
-$4\times 4$ service switching across clients and operators
-(GEMV $\leftrightarrow$ attention). All 23 tests match the integer
-reference bit-for-bit.
+We used Verilator to verify GEMV and online attention on the shared
+$4\times 4$ RTL mesh. The fixed-point attention outputs matched an
+independent Python integer reference bit for bit.
 
-In Vitis HLS C simulation coupled to the same Verilator RTL model, we
-ran a two-step decode of the pre-tokenized prompt (\texttt{BOS} then
-\emph{Once}, predicting \emph{upon}; 170 GEMVs and 288 attention heads).
-Relative L2 logit errors were 0.163\% and 0.465\% at the two positions,
-with matching top-1 predictions against the FP32 reference. On the U55C
-board, three greedy 32-token runs from \emph{Once} produced the same
-text as the course HLS baseline.
+We then coupled the Verilator model with Vitis HLS C simulation
+and compared the decoder logits with the FP32 reference.
+The relative $L_2$ errors were 0.163\% after \texttt{BOS} and 0.465\%
+after \emph{Once}. Both top-1 predictions matched the reference,
+including \emph{upon} after \emph{Once}. On the U55C, all three
+greedy 32-token runs from \emph{Once} produced the same text as the
+course HLS baseline.
 
 \subsubsection{Online Softmax Numerical Accuracy}
-We tested real model $Q/K$ traces across all 12 layers, 12 heads, and
+We evaluated the Python integer model on $Q/K$ traces from all
+12 layers, 12 heads, and
 seven context lengths ($T \in \{1, 2, 8, 16, 32, 64, 128\}$, 1,008 heads
 in total). Using unit basis vectors for $V$ to read out effective
 attention probabilities from the Q16 outputs, Table~\ref{tab:softmax_acc}
@@ -340,8 +259,8 @@ output vector's relative L2 error has a median of 0.256\% and a 99th
 percentile (P99) of 0.697\%. Replaying the worst-case head at each
 context length on the full $4\times 4$ Verilator mesh matched the Python
 integer model bit-for-bit. Most of the probability error comes from
-upstream INT8 quantization of $Q$ and $K$; the fixed-point online
-softmax itself stays within 0.249 percentage points.
+upstream INT8 quantization of $Q$ and $K$. With identical Q10 scores,
+the maximum observed absolute error was 0.249 percentage points.
 
 \subsubsection{On-Board End-to-End Decode Throughput}
 Design~2 met timing on the Alveo U55C at 168~MHz with HBM at 450~MHz.
@@ -365,7 +284,7 @@ loading and prefill. Table~\ref{tab:throughput} reports the median.
         Decode rate (tokens/s) & 1.813 & 14.829 & $8.18\times$ \\
         Latency (ms/token) & 551.56 & 67.44 & $0.12\times$ \\
         Effective GEMV (GMAC/s) & 0.199 & 1.624 & $8.18\times$ \\
-        Effective GEMV MAC/cycle & 0.662 & 9.666 & $14.60\times$ \\
+        Effective GEMV MAC/cycle & 0.662 & 9.666 & $14.61\times$ \\
         \bottomrule
     \end{tabular*}
     \par\smallskip\raggedright
@@ -375,7 +294,7 @@ loading and prefill. Table~\ref{tab:throughput} reports the median.
 
 The three 32-token runs finished in 2.159, 2.156, and 2.158~s with
 identical output text. At 56\% of the baseline clock frequency, Design~2
-reaches $8.18\times$ the end-to-end decode rate and $14.60\times$ the
+reaches $8.18\times$ the end-to-end decode rate and $14.61\times$ the
 effective GEMV MACs per clock.
 
 \subsubsection{Full-Board Resource Utilization}
@@ -402,42 +321,30 @@ post-route utilization report for Design~2.
         URAM & 0 & 0 & 0 & --- & 0.00\% \\
         \bottomrule
     \end{tabular*}
-    % Optional: add hierarchical counts from full_util_routed.rpt for
-    % cnoc_service_1 and one cRouter when available.
 \end{table}
 
-Design~2 uses 3.29\% of the device's DSPs (+142 over the baseline),
-while adding 224,938 LUTs and 189 BRAM tiles. Reusing each cRouter's
-integer MAC for wide attention multiplications avoids a separate
-floating-point softmax datapath and keeps DSP growth small. The LUT
-increase comes from the 16 256-bit routers, per-cRouter GEMV and
-attention control logic, and Vivado mapping part of the 8-bit
-multipliers to LUTs rather than DSP blocks.
+The shared mesh adds 224,938 LUTs, 189 BRAM tiles, and 142 DSPs
+over the baseline. The 16 routers, local control logic, and INT8
+multipliers mapped to LUTs contribute to the LUT increase. Sharing
+the projection MACs with attention avoids a separate floating-point
+softmax datapath. The full design uses 3.29\% of the device's DSPs.
 
 \subsection{Discussion and Limitations}
 \label{sec:d2_limits}
 
-Design~2 runs both projections and online attention on one mesh with
-297 DSPs in total, cuts KV-cache size by 72.9\% per token compared with
-FP32, and keeps fixed-point softmax error under 0.25 percentage points.
-Even so, it averages 9.67 effective GEMV MACs per cycle across 448
-lanes, or 2.16\% of peak. Streaming 109.5~MB of weights through one
-256-bit port at 168~MHz takes at least 20.37~ms per token, whereas the
+Across 448 lanes, the mesh averages 9.67 useful GEMV MACs per
+cycle, or 2.16\% of peak. Streaming 109.5~MB of weights through one
+256-bit port at 168~MHz takes at least 20.37~ms per token. The
 measured latency is 67.44~ms per token.
 
-Four bottlenecks account for the extra time. First, all weight tiles and
-KV slices share one 256-bit injection port. Second, each weight tile
-stalls at a load barrier before activation replay and result drain, so
-tile loading and computation do not overlap. Third, projections, the 12
-attention heads, and the HLS stages (including single-lane quantization
-and \texttt{II=6} KV prefetch) run sequentially. Fourth, the end-to-end
-timer includes per-token host launch and logits readback. Adding
-parallel weight ports, double-buffering tiles, or reusing resident
-weights across a batch of requests would increase MAC utilization
-without changing the in-transit reduction scheme.
+KV slices share the weight port, and each tile must finish loading
+before activation replay. The decoder also schedules
+projections and attention heads sequentially. The measured interval
+includes host launches and logits readback. Additional input ports,
+double buffering, or weight reuse across a batch of requests could
+improve MAC utilization.
 
-The board tests cover single-request greedy decoding of 32 tokens from
-\emph{Once} and do not break down on-board time by operator. Batched
-decoding, context lengths beyond $T=128$ (which need wider token
-counters and Q12 denominators), throughput at full context length, and
-corpus-level perplexity were not measured.
+The board tests cover single-request greedy decoding of 32 tokens
+from \emph{Once}. We did not measure per-operator latency, batched
+throughput, throughput at the maximum supported context length
+($T=128$), or corpus-level perplexity.

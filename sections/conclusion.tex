@@ -2,20 +2,12 @@
 \section{Conclusion}
 \label{sec:conclusion}
 
-In a cNoC, the packet route defines the reduction order.
-Dense GEMV makes little use of this flexibility because each
-row repeats the same reduction. With matched interfaces and
-multiplier counts, E6 Flat uses 19.1\% fewer decoder LUTs and
-achieves a 3.3\% higher mean decode rate than E6 cmesh.
-
-Each cRouter merges its local KV contribution into a fixed-size
-state as the context grows. Scheduling projection and online
-attention sequentially lets the two operators share multipliers
-and scratchpads.
-
-During single-request decoding, the shared mesh can admit
-at most 32 new INT8 weights per cycle for 448 MAC lanes.
-Our FPGA results suggest using in-transit reduction where each
-hop can summarize many local contributions, and matching
-the number of MAC lanes to the available input bandwidth
-and the reuse of each operand.
+Our FPGA results suggest that in-transit reduction is most useful
+when each cRouter combines many local contributions. For the regular
+reductions in GEMV, E6 Flat used 19.1\% fewer decoder LUTs and
+achieved a 3.3\% higher mean decode rate than E6 cmesh. In online
+attention, each cRouter reused its projection multipliers and
+scratchpad to summarize a block of tokens in a fixed-size state.
+The shared mesh could admit only 32 new INT8 weights per cycle for
+448 MAC lanes, highlighting the need to match the lane count to
+input bandwidth and operand reuse.

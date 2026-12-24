@@ -2,16 +2,13 @@
 \section{Introduction}
 \label{sec:introduction}
 
-Single-request large language model (LLM) decoding is dominated by two
-operations: dense matrix--vector projections over model weights and
-self-attention over a growing history of keys and
-values~\cite{zhang2024llmcompass,shazeer2019fast}. Because on-chip
-SRAM on an FPGA is far smaller than a model's weights, large weight
-matrices must be processed in tiles. Parallelizing either a dot
-product or an attention head across processing elements (PEs) then
-requires reducing partial results across the chip, and where that
-reduction happens determines how much intermediate traffic crosses the
-interconnect.
+Single-request large language model (LLM) decoding combines dense
+matrix--vector projections with self-attention over a growing history
+of keys and values~\cite{zhang2024llmcompass,shazeer2019fast}.
+Large weight matrices exceed the FPGA's on-chip storage and require
+tiling. When several processing elements (PEs) share a dot product
+or an attention head, the placement of the reduction logic determines
+how far partial results travel.
 
 In a conventional \emph{compute-at-PE} mapping, a network-on-chip
 (NoC) delivers operands to PEs through local interfaces and carries
@@ -19,29 +16,28 @@ their partial sums back through the network to a remote collector.
 Processing in the network-on-chip (PiN)~\cite{lu2023pin} avoids that
 round trip by placing arithmetic on the communication path. Lu and Liu
 applied this idea to convolution in a computational NoC
-(cNoC)~\cite{lu2024cnoc}: a computational router (cRouter) performs
+(cNoC)~\cite{lu2024cnoc}. A computational router (cRouter) performs
 \emph{in-transit computation} by combining a local contribution with
 the partial result in a passing packet and forwarding the updated
 packet.
 
-Applying a cNoC to FPGA LLM decoding raises two practical questions.
-First, dense linear projections repeat the same fixed reduction
-pattern for every output row; does routing partial sums through a mesh
-pay off against fixed wiring and pipelined adder trees once router
-area, latency, and clock frequency are accounted for? Second, can a
-single cNoC extend beyond projections and reuse the same cRouter
-multipliers and local scratchpads to merge attention states as the
-context grows?
+Dense projections repeat the same reduction pattern for every row.
+A pipelined adder tree implements this pattern with fixed connections.
+We compare the tree and the routed datapath in terms of resource
+use, latency, and clock frequency. Online attention offers
+a second use for the projection hardware. Each cRouter can reuse
+its multipliers and scratchpad to summarize a group of tokens and
+merge that summary with the state from the previous hop.
 
-We study both questions by implementing two cNoC decoders for the same
-12-layer INT8 Transformer on an AMD Alveo U55C:
+We implement both mappings for the same 12-layer INT8 Transformer
+decoder on an AMD Alveo U55C.
 \begin{itemize}
     \item \emph{Mapping INT8 dot products to network paths.}
     Ruichi Han (Section~\ref{sec:design1}) maps 32-term dot products
-    onto eight hops across a $4\times 4$ mesh using 16 interleaved
-    virtual rings (\emph{cmesh}), and compares it against a fixed-wire
-    adder-tree engine (\emph{Flat}) under identical interfaces and
-    multiplier budgets at four and six engines.
+    onto eight-hop paths in a $4\times 4$ mesh with 16 interleaved
+    virtual rings (\emph{cmesh}). We compare cmesh with a fixed
+    adder-tree engine (\emph{Flat}) in four- and six-engine decoders
+    with identical interfaces and multiplier counts.
     \item \emph{Sharing one mesh across projections and online
     attention.} Xiaotian Jiang (Section~\ref{sec:design2}) maps both
     linear projections and fixed-point online softmax onto a single

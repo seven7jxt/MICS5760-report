@@ -4,30 +4,35 @@
 
 \subsection{On-Chip Storage and Operand Reuse During Decoding}
 
-During prefill, a weight tile can serve several input tokens before
-eviction. During single-request decoding, the next input depends on
-the token selected at the end of the current step. To reuse the same
-weights across steps, the device would have to retain them while it
+During prefill, a weight tile can serve several input tokens.
+Single-request decoding exposes one token at a time, so reusing
+a tile across steps requires keeping it on chip while the decoder
 processes the intervening layers~\cite{zhang2024llmcompass}.
 
 Our 12-layer model (hidden width 768, feed-forward width 2,048) runs
 seven linear projections per layer plus the vocabulary classifier,
 for 85 matrix--vector multiplications (GEMVs) and 109.5 million INT8
-MACs per token, alongside 144 attention heads. The course high-level
-synthesis (HLS) decoder runs at 300~MHz but delivers only about
-1.8 tokens/s, averaging less than one useful GEMV MAC per clock over
-the decode interval.
+multiply--accumulate operations (MACs) per token, alongside 144
+attention heads. At 300~MHz, the course high-level synthesis (HLS)
+decoder delivers about 1.8 tokens/s, averaging less than one useful
+GEMV MAC per clock over the decode interval.
 
-The vocabulary classifier (24.6~MB of INT8 weights across 32,000 rows)
-shows how local capacity shapes data reuse. In Design~2, each cRouter
-holds complete weight rows in its 32~KiB scratchpad (448~KiB across
-14 cRouters), fitting up to 588 classifier rows per tile. Covering all
-32,000 rows therefore takes 55 tiles, and the controller replays its
-buffered 768-byte activation vector for each tile rather than
-reloading it from HLS. Design~1 takes the opposite approach: it
-distributes a copy of the activation vector across the cRouters on
-each path and reuses those local activations as weight rows stream
-from high-bandwidth memory (HBM).
+The vocabulary classifier illustrates how local capacity shapes
+operand reuse. Its 32,000 rows contain 24.6~MB of INT8 weights.
+In Design~2, each cRouter's 32~KiB scratchpad holds 42 complete
+rows of 768 bytes each. The 14 cRouters together hold 588 rows
+per tile, so the classifier takes 55 tiles. The controller buffers
+the 768-byte activation vector once and replays it for each tile.
+In Design~1, cmesh distributes a copy of the activation vector
+across the cRouters on each path. The cRouters reuse their local
+activations as weight rows stream from high-bandwidth memory (HBM).
+
+Operand partitioning also determines what the network must combine.
+In cmesh, several cRouters contribute to each dot product and
+accumulate a running sum. Design~2 keeps each row intact, so GEMV
+needs no reduction across cRouters. For attention, the same mesh
+partitions a head by token position. Each hop must then merge a
+weighted value sum and the statistics needed to normalize it.
 
 \subsection{Reduction Architectures for Dot Products}
 
@@ -90,13 +95,12 @@ while the key and value history in HBM grows with the context length.
 
 \subsection{Bandwidth and Timing Constraints on FPGA Throughput}
 
-Once their pipelines fill, a chain of adders along a cNoC path and a
-fixed adder tree can produce results at the same rate. Sustaining
-that rate depends on memory bandwidth and clock frequency. In
-Design~1, six engines require up to 768 bytes of weights per active
-cycle across parallel HBM channels. In Design~2, placing a shared
-mesh behind one 256-bit input caps weight ingress at 32 bytes per
-cycle, trading peak projection bandwidth for lower DSP use and
-hardware reuse across projections and attention. We evaluate both
-designs on the U55C, measuring end-to-end throughput, resource use,
-clock frequency, and fixed-point attention accuracy.
+A pipelined adder chain and a fixed tree can deliver the same number
+of results per cycle. Sustained throughput depends on clock frequency
+and operand supply. Each INT8 projection weight serves one MAC per
+token, so the 768 lanes in Design~1's six engines need 768 bytes of
+weights per cycle at peak. In Design~2, all 448 lanes share a single
+256-bit input that admits at most 32 bytes of weights per cycle.
+Scratchpads supply the lanes in bursts, but refill time limits
+throughput across tiles. We therefore compare peak GEMV throughput
+with the effective rate over the full decode interval.
