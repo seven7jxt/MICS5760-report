@@ -1,23 +1,24 @@
-Single-request decoding on our 12-layer Transformer reads
-109.5~MB of INT8 projection weights per token alongside a growing
-history of attention keys and values. Spreading a dot product or an
-attention head across processing elements creates on-chip reduction
-traffic when partial results return to a collector. In a computational
-network-on-chip (cNoC), computational routers (cRouters) combine
-partial results along packet routes instead.
-We evaluate two cNoC mappings on an AMD Alveo U55C. First, our
-\emph{cmesh} engine maps INT8 dot products onto interleaved multi-hop
-paths across a $4\times 4$ mesh, and we compare it against a
-fixed-wire adder-tree baseline (\emph{Flat}) with the same interfaces
-and multiplier count. With six engines on 64-token runs, cmesh
-averages 328.2 tokens/s, while Flat reaches 339.0 tokens/s using
-19.1\% fewer decoder lookup tables. Second, our shared-mesh design
-maps both projections and fixed-point online attention onto one
-$4\times 4$ mesh, reusing each cRouter's multipliers and scratchpad
-to merge constant-size attention states along the route. On 32-token
-runs, this design reaches 14.8 tokens/s ($8.18\times$ the course
-baseline) and keeps fixed-point softmax probability error within
-0.249 percentage points given identical scores. These results show
-that fixed adder trees outperform routed reductions on regular dense
-projections, whereas cNoC paths fit better when routers reuse hardware
-across operators or summarize local context.
+Single-request large language model (LLM) decoding spends most of its
+work on dense matrix--vector projections and self-attention over a
+growing key--value history. Spreading a dot product or an attention
+head across processing elements creates on-chip traffic when partial
+results must travel to a remote collector. A computational
+network-on-chip (cNoC) places arithmetic inside the routers (cRouters)
+so partial results combine in transit along packet routes.
+We evaluate two cNoC mappings for the same 12-layer INT8 Transformer
+decoder on an AMD Alveo U55C. The first design (\emph{cmesh}) maps
+INT8 dot products onto interleaved multi-hop paths across a
+$4\times 4$ mesh, and we compare it against a fixed-wire adder-tree
+baseline (\emph{Flat}) with the same interfaces and multiplier budget.
+With six engines on 64-token runs, cmesh averages 328.2 tokens/s,
+while Flat reaches 339.0 tokens/s using 19.1\% fewer decoder lookup
+tables. The second design maps both projections and fixed-point online
+attention onto a single $4\times 4$ mesh, reusing each cRouter's
+multipliers and scratchpad to merge constant-size attention states
+along the route. On 32-token runs, this shared mesh reaches
+14.8 tokens/s ($8.18\times$ the course baseline) and keeps fixed-point
+softmax probability error within 0.249 percentage points given
+identical input scores. These results show that fixed adder trees
+outperform routed reductions on regular dense projections, whereas
+cNoC paths fit better when routers reuse hardware across operators or
+summarize local context.

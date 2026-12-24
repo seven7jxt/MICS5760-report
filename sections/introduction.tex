@@ -2,62 +2,53 @@
 \section{Introduction}
 \label{sec:introduction}
 
-During single-request decoding, a large language model (LLM)
-accesses its weights and a growing history of attention keys and
-values for each new token~\cite{zhang2024llmcompass,shazeer2019fast}.
-Limited on-chip storage forces large weight matrices to be processed
-in tiles. In our shared-mesh decoder (Design~2), the vocabulary classifier
-applies 24.6~MB of INT8 weights to a 768-byte activation vector to
-produce 32,000 scores. The 14 computational routers (cRouters)
-provide 448~KiB of local storage in total. The controller buffers
-the activation vector once and injects it into the mesh for
-each of the 55 weight tiles
-(Section~\ref{sec:motivation}).
-
-The partitioning of each tile determines the communication required
-to form an output. Assigning each row to a single cRouter, as in
-the classifier above, avoids reductions across cRouters. Partitioning
-a row across processing elements (PEs) enables parallel execution
-of a single dot product but requires a reduction of the partial sums.
-The placement of the reduction logic determines the path and volume
-of this intermediate traffic.
+Single-request large language model (LLM) decoding is dominated by two
+operations: dense matrix--vector projections over model weights and
+self-attention over a growing history of keys and
+values~\cite{zhang2024llmcompass,shazeer2019fast}. Because on-chip
+SRAM on an FPGA is far smaller than a model's weights, large weight
+matrices must be processed in tiles. Parallelizing either a dot
+product or an attention head across processing elements (PEs) then
+requires reducing partial results across the chip, and where that
+reduction happens determines how much intermediate traffic crosses the
+interconnect.
 
 In a conventional \emph{compute-at-PE} mapping, a network-on-chip
-(NoC) router delivers operands to a PE through a local interface.
-The PE returns its partial sum through the same interface for
-delivery to a remote collector.
-Processing in the network-on-chip (PiN)~\cite{lu2023pin} moves
-arithmetic onto the communication path. Lu and Liu applied this idea
-to convolution in a computational NoC (cNoC)~\cite{lu2024cnoc}.
-A cRouter performs \emph{in-transit computation} by
-combining a local contribution with the partial result in a passing
-packet and forwarding the updated packet.
+(NoC) delivers operands to PEs through local interfaces and carries
+their partial sums back through the network to a remote collector.
+Processing in the network-on-chip (PiN)~\cite{lu2023pin} avoids that
+round trip by placing arithmetic on the communication path. Lu and Liu
+applied this idea to convolution in a computational NoC
+(cNoC)~\cite{lu2024cnoc}: a computational router (cRouter) performs
+\emph{in-transit computation} by combining a local contribution with
+the partial result in a passing packet and forwarding the updated
+packet.
 
-With multiply--accumulate (MAC) units in the cRouters, a
-cNoC can shift the unit of computation from an individual PE
-to a path. For a dot product, each hop adds a group of products
-to the running sum. Design~1 uses this mapping for dense
-projections and compares the cost of operand delivery and
-accumulation with that of fixed wiring and pipelined adder trees.
+Applying a cNoC to FPGA LLM decoding raises two practical questions.
+First, dense linear projections repeat the same fixed reduction
+pattern for every output row; does routing partial sums through a mesh
+pay off against fixed wiring and pipelined adder trees once router
+area, latency, and clock frequency are accounted for? Second, can a
+single cNoC extend beyond projections and reuse the same cRouter
+multipliers and local scratchpads to merge attention states as the
+context grows?
 
-Design~2 explores reuse across operators. The same cRouters
-can also support attention by merging partial weighted sums and
-normalization factors across token positions. This mapping permits
-the two operators to share multipliers and local storage.
-
-We implement both designs for the same 12-layer decoder on
-an AMD Alveo U55C.
+We study both questions by implementing two cNoC decoders for the same
+12-layer INT8 Transformer on an AMD Alveo U55C:
 \begin{itemize}
     \item \emph{Mapping INT8 dot products to network paths.}
-    Ruichi Han (Section~\ref{sec:design1}) maps each 32-term
-    dot product to eight cRouter outputs. A $4\times4$ mesh
-    interleaves 16 virtual rings and shares multipliers across
-    ports. At four and six engines, we compare cmesh with
-    Flat under the same interface and multiplier budget.
-    \item \emph{Reuse across operators.} Xiaotian Jiang
-    (Section~\ref{sec:design2}) maps projections and online attention
-    to a single $4\times4$ mesh. We characterize arithmetic and
-    storage reuse, measure end-to-end throughput against the
-    course baseline, and isolate the numerical error of fixed-point
-    softmax.
+    Ruichi Han (Section~\ref{sec:design1}) maps 32-term dot products
+    onto eight hops across a $4\times 4$ mesh using 16 interleaved
+    virtual rings (\emph{cmesh}), and compares it against a fixed-wire
+    adder-tree engine (\emph{Flat}) under identical interfaces and
+    multiplier budgets at four and six engines.
+    \item \emph{Sharing one mesh across projections and online
+    attention.} Xiaotian Jiang (Section~\ref{sec:design2}) maps both
+    linear projections and fixed-point online softmax onto a single
+    $4\times 4$ mesh, characterizes arithmetic and storage reuse,
+    measures end-to-end throughput against the course baseline, and
+    isolates the numerical error of fixed-point attention.
 \end{itemize}
+Section~\ref{sec:motivation} reviews the decoding workload and
+reduction mappings, and Section~\ref{sec:comparison} compares the
+throughput, bandwidth, and hardware cost of the two designs.

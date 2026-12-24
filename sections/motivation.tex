@@ -18,12 +18,13 @@ synthesis (HLS) decoder runs at 300~MHz but delivers only about
 1.8 tokens/s, averaging less than one useful GEMV MAC per clock over
 the decode interval.
 
-The vocabulary classifier shows how local capacity shapes data reuse.
-In Design~2, each cRouter holds complete weight rows in its 32~KiB
-scratchpad, so the 14 cRouters fit up to 588 classifier rows per tile.
-Covering all 32,000 rows therefore takes 55 tiles, and the controller
-replays its buffered 768-byte activation vector for each tile rather
-than reloading it from HLS. Design~1 takes the opposite approach: it
+The vocabulary classifier (24.6~MB of INT8 weights across 32,000 rows)
+shows how local capacity shapes data reuse. In Design~2, each cRouter
+holds complete weight rows in its 32~KiB scratchpad (448~KiB across
+14 cRouters), fitting up to 588 classifier rows per tile. Covering all
+32,000 rows therefore takes 55 tiles, and the controller replays its
+buffered 768-byte activation vector for each tile rather than
+reloading it from HLS. Design~1 takes the opposite approach: it
 distributes a copy of the activation vector across the cRouters on
 each path and reuses those local activations as weight rows stream
 from high-bandwidth memory (HBM).
