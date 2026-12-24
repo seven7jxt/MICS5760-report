@@ -10,28 +10,23 @@ the token selected at the end of the current step. To reuse the same
 weights across steps, the device would have to retain them while it
 processes the intervening layers~\cite{zhang2024llmcompass}.
 
-Our model has 12 layers of width 768 and a feed-forward width of
-2,048. Each layer applies four attention projections and three
-feed-forward projections. Together with the classifier, these give
-85 matrix--vector multiplications (GEMVs) per token. They account
-for 109.5 million INT8 MACs, in addition
-to the work of 144 attention heads across the layers. The course
-high-level synthesis (HLS) decoder runs at 300~MHz and delivers
-1.813 tokens/s in the 32-token test (Table~\ref{tab:throughput}).
-That rate averages 0.662 useful GEMV MACs per clock over the
-entire decode interval, including attention and host time.
+Our 12-layer model (hidden width 768, feed-forward width 2,048) runs
+seven linear projections per layer plus the vocabulary classifier,
+for 85 matrix--vector multiplications (GEMVs) and 109.5 million INT8
+MACs per token, alongside 144 attention heads. The course high-level
+synthesis (HLS) decoder runs at 300~MHz but delivers only about
+1.8 tokens/s, averaging less than one useful GEMV MAC per clock over
+the decode interval.
 
-The classifier illustrates the effect of local capacity. In Design~2,
-a cRouter holds complete weight rows. Its 32~KiB scratchpad fits
-$\lfloor 32{,}768/768\rfloor=42$ rows. The 14 cRouters therefore
-hold 588 rows per full tile. The controller processes 54 full tiles
-and a final 248 rows. The 55 passes account for 42,240 bytes of
-activation payload at the mesh input. The controller serves every
-pass from its local copy of the 768 bytes supplied by HLS.
-Design~1 distributes a copy of the activation vector across
-the cRouters on each path. The cRouters reuse these activations
-as successive rows of weights stream from high-bandwidth
-memory (HBM).
+The vocabulary classifier shows how local capacity shapes data reuse.
+In Design~2, each cRouter holds complete weight rows in its 32~KiB
+scratchpad, so the 14 cRouters fit up to 588 classifier rows per tile.
+Covering all 32,000 rows therefore takes 55 tiles, and the controller
+replays its buffered 768-byte activation vector for each tile rather
+than reloading it from HLS. Design~1 takes the opposite approach: it
+distributes a copy of the activation vector across the cRouters on
+each path and reuses those local activations as weight rows stream
+from high-bandwidth memory (HBM).
 
 \subsection{Reduction Architectures for Dot Products}
 
@@ -83,24 +78,24 @@ global normalization gives weights of $1/4$ and $3/4$.
 
 Following online normalization~\cite{milakov2018online} and blockwise
 attention~\cite{dao2022flashattention}, each cRouter retains the
-maximum score $m$, the sum of
-exponentials $l$ relative to $m$, and the corresponding weighted
-value sum $u$. At each hop, the cRouter rescales the two contributions
-to a common maximum before adding them (Fig.~\ref{fig:reduction-state}).
-In the example, rescaling to the global maximum $\ln 3$ yields
-weights of $1/3$ and $1$ and a denominator of $4/3$. Only the
-terminal cRouter computes $u/l$. For a fixed head width, the
-reduction state has constant size per hop, while the key and value
-history in HBM grows with the context length.
+maximum score $m$, the sum of exponentials $l$ relative to $m$, and
+the corresponding weighted value sum $u$. At each hop, the cRouter
+rescales the two contributions to a common maximum before adding them
+(Fig.~\ref{fig:reduction-state}). In the example above, rescaling to
+the global maximum $\ln 3$ yields weights of $1/3$ and $1$ and a
+denominator of $4/3$. Only the terminal cRouter computes $u/l$. For a
+fixed head width, the reduction state has constant size per hop,
+while the key and value history in HBM grows with the context length.
 
 \subsection{Bandwidth and Timing Constraints on FPGA Throughput}
 
-A pipelined chain of adders and an adder tree can produce
-results at the same rate once their pipelines fill. Sustaining
-that rate requires enough memory bandwidth. Each Design~1
-engine consumes four 32-byte weight segments per active cycle.
-Six engines therefore need 768 bytes per cycle at full utilization.
-We measure end-to-end throughput and examine how the choice of
-datapath affects latency, resource use, and clock frequency.
-For Design~2, we also characterize hardware reuse across operators
-and quantify the numerical error of fixed-point attention.
+Once their pipelines fill, a chain of adders along a cNoC path and a
+fixed adder tree can produce results at the same rate. Sustaining
+that rate depends on memory bandwidth and clock frequency. In
+Design~1, six engines require up to 768 bytes of weights per active
+cycle across parallel HBM channels. In Design~2, placing a shared
+mesh behind one 256-bit input caps weight ingress at 32 bytes per
+cycle, trading peak projection bandwidth for lower DSP use and
+hardware reuse across projections and attention. We evaluate both
+designs on the U55C, measuring end-to-end throughput, resource use,
+clock frequency, and fixed-point attention accuracy.
