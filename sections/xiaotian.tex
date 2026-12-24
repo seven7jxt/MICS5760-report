@@ -188,15 +188,16 @@ During KV prefetch, HLS folds the query and key scales and the
 $1/\sqrt{64}$ factor into a score gain and converts the value scale
 to a second gain. Each cRouter uses a lookup table for
 $e^{-|m_A-m_B|}$ and shares the coefficient across the denominator
-and vector updates. Table~\ref{tab:fp_format} lists the formats.
+and vector updates. Table~\ref{tab:fp_format}(a) lists the formats.
 Scaling and normalization round ties away from zero.
 
 \begin{table}[!tb]
     \centering
-    \caption{Fixed-point formats for online attention}
-    \label{tab:fp_format}
+    \caption{Fixed-point online attention formats and softmax accuracy}
+    \label{tab:fp_format}\label{tab:softmax_acc}
     \footnotesize
     \renewcommand{\arraystretch}{1.1}
+    \emph{(a) Fixed-point formats}\par\smallskip
     \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}Xlr@{}}
         \toprule
         Quantity & Storage & Fractional bits \\
@@ -208,6 +209,17 @@ Scaling and normalization round ties away from zero.
         Numerator $u$ & Signed 48-bit & 20 \\
         Reciprocal of $l$ & Unsigned 31-bit & 30 \\
         Normalized output & Signed 32-bit & 16 \\
+        \bottomrule
+    \end{tabularx}
+    \par\medskip
+    \emph{(b) Softmax probability error vs.\ PyTorch FP32 across 864 heads (pp)}\par\smallskip
+    \setlength{\tabcolsep}{3pt}
+    \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}Xrrr@{}}
+        \toprule
+        Evaluation scope & Median & P99 & Max \\
+        \midrule
+        Online softmax with identical Q10 scores & 0.062 & 0.176 & 0.249 \\
+        Including INT8 $Q/K$ quantization and scoring & 0.281 & 1.305 & 1.949 \\
         \bottomrule
     \end{tabularx}
 \end{table}
@@ -233,26 +245,9 @@ We evaluated the Python integer model on $Q/K$ traces from all
 12 layers, 12 heads, and
 seven context lengths ($T \in \{1, 2, 8, 16, 32, 64, 128\}$, 1,008 heads
 in total). Using unit basis vectors for $V$ to read out effective
-attention probabilities from the Q16 outputs, Table~\ref{tab:softmax_acc}
+attention probabilities from the Q16 outputs, Table~\ref{tab:softmax_acc}(b)
 reports the maximum absolute probability error per head across the 864
-heads with $T \ge 2$ against PyTorch FP32.
-
-\begin{table}[!tb]
-    \centering
-    \caption{Online softmax probability error vs.\ PyTorch FP32 across
-    864 heads (percentage points)}
-    \label{tab:softmax_acc}
-    \footnotesize
-    \setlength{\tabcolsep}{3pt}
-    \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}Xrrr@{}}
-        \toprule
-        Evaluation scope & Median & P99 & Max \\
-        \midrule
-        Online softmax with identical Q10 scores & 0.062 & 0.176 & 0.249 \\
-        Including INT8 $Q/K$ quantization and scoring & 0.281 & 1.305 & 1.949 \\
-        \bottomrule
-    \end{tabularx}
-\end{table}
+heads with $T \ge 2$ against PyTorch FP32 (in percentage points, pp).
 
 With real $V$ tensors and identical Q10 scores and Q20 values, the
 output vector's relative L2 error has a median of 0.256\% and a 99th

@@ -2,12 +2,32 @@
 \section{Conclusion}
 \label{sec:conclusion}
 
-Our FPGA results suggest that in-transit reduction is most useful
-when each cRouter combines many local contributions. For the regular
-reductions in GEMV, E6 Flat used 19.1\% fewer decoder LUTs and
-achieved a 3.3\% higher mean decode rate than E6 cmesh. In online
-attention, each cRouter reused its projection multipliers and
-scratchpad to summarize a block of tokens in a fixed-size state.
-The shared mesh could admit only 32 new INT8 weights per cycle for
-448 MAC lanes, highlighting the need to match the lane count to
-input bandwidth and operand reuse.
+We explored whether moving reduction arithmetic into computational
+routers (cRouters) pays off for single-request LLM decoding on an FPGA,
+implementing two cNoC mappings for the same 12-layer INT8 Transformer
+on an AMD Alveo U55C.
+
+On regular dense projections, routing flexibility adds little value
+because every output row repeats the same fixed dot-product reduction.
+With matched interfaces and multiplier counts, our six-engine Flat
+baseline achieved a 3.3\% higher mean decode rate than E6 cmesh
+(339.0 vs.\ 328.2 tokens/s) while using 19.1\% fewer decoder LUTs.
+Moving weights and partial sums through crossbars and link registers
+introduces latency and logic overhead that fixed wires and pipelined
+adder trees avoid.
+
+Online attention makes better use of in-transit reduction. By sharing
+each cRouter's integer MAC lanes and 32~KiB scratchpad across operators,
+the shared mesh summarizes local KV partitions into a constant-size
+state and merges states along the route without a separate
+floating-point softmax pipeline. This design reaches 14.8 tokens/s
+($8.18\times$ the course baseline), uses 84.3\% fewer full-board DSPs
+and 72.9\% fewer HBM KV bytes per token than E6 cmesh, and keeps
+fixed-point softmax probability error within 0.249 percentage points
+for identical input scores.
+
+Together, the two implementations clarify where routed in-transit
+computation helps and where fixed datapaths remain simpler on an FPGA.
+These results provide a practical reference for future work on
+computational NoCs, including higher-bandwidth designs, batched
+decoding, and broader operator reuse for LLM inference.
